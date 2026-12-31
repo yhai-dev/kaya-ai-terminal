@@ -1332,19 +1332,55 @@ mod tests {
     }
 
     fn copy_runnable_macho(system_bin: &str, dst: &Path) {
-        std::fs::copy(system_bin, dst).expect("copy system Mach-O binary");
-        std::fs::set_permissions(dst, std::fs::Permissions::from_mode(0o700))
-            .expect("chmod copied Mach-O binary");
-        // macOS Apple Silicon 上 `/bin/sleep`、`/bin/cat` 为 SSV `arm64e` 平台签名二进制，
-        // 复制脱离 SSV 后需 ad-hoc 重签方可在测试进程中长期稳定存活（不触发 AMFI SIGKILL）。
-        let status = std::process::Command::new("/usr/bin/codesign")
-            .args(["-s", "-", "--force"])
+        use std::io::Write;
+        // macOS Apple Silicon 上 `/bin/sleep`、`/bin/cat` 为 SSV `[x86_64, arm64e]` 通用二进制，
+        // 脱离 SSV 后 ad-hoc 重签的 `arm64e` 会被 AMFI SIGKILL，无 Rosetta 2 的 arm64 环境无法回退
+        // `x86_64`；直接编译极简原生宿主架构 Mach-O（如 `arm64`）确保无 Rosetta 依赖且签名有效。
+        let src = match system_bin {
+            "/bin/cat" => {
+                "static const char k_role[] = \"kaya-test-cat\";\n\
+                 #include <unistd.h>\n\
+                 int main(void) {\n\
+                     char buf[256];\n\
+                     while (read(0, buf, sizeof(buf)) > 0) {}\n\
+                     return k_role[0] == 0;\n\
+                 }\n"
+            }
+            _ => {
+                "static const char k_role[] = \"kaya-test-sleep\";\n\
+                 #include <stdlib.h>\n\
+                 #include <unistd.h>\n\
+                 int main(int argc, char **argv) {\n\
+                     unsigned int secs = (argc > 1 && atoi(argv[1]) > 0)\n\
+                         ? (unsigned int)atoi(argv[1])\n\
+                         : 30U;\n\
+                     sleep(secs);\n\
+                     return k_role[0] == 0;\n\
+                 }\n"
+            }
+        };
+        let mut child = std::process::Command::new("/usr/bin/cc")
+            .args(["-x", "c", "-", "-o"])
             .arg(dst)
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .expect("run /usr/bin/codesign");
-        assert!(status.success(), "ad-hoc codesign failed for {dst:?}");
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn /usr/bin/cc for test Mach-O helper");
+        child
+            .stdin
+            .as_mut()
+            .expect("open cc stdin")
+            .write_all(src.as_bytes())
+            .expect("write C source to cc stdin");
+        let output = child.wait_with_output().expect("wait for /usr/bin/cc");
+        assert!(
+            output.status.success(),
+            "compile test Mach-O helper failed for {dst:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::set_permissions(dst, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod compiled Mach-O helper");
     }
 
     #[test]
