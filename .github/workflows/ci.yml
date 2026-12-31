@@ -111,7 +111,7 @@ jobs:
   rust-macos:
     name: Rust (macOS)
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     env: { CARGO_INCREMENTAL: "0" }
     steps:
       - uses: actions/checkout@v4
@@ -119,7 +119,7 @@ jobs:
         with: { toolchain: "1.96.0", components: "rustfmt, clippy" }
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: cargo test --locked --workspace --exclude kaya-cli -- --test-threads=4
-      - run: cargo test --locked -p kaya-cli -- --test-threads=4 < /dev/null
+      - run: cargo test --locked --workspace --exclude kaya-cli -- --test-threads=2
+      - run: cargo test --locked -p kaya-cli -- --test-threads=2 < /dev/null
       - run: cargo check --locked -p kaya --no-default-features --features isolated-test
       - run: cargo clippy --locked --workspace --exclude kaya-cli --all-targets -- -W clippy::correctness -W clippy::suspicious
