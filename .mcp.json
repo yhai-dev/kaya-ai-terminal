@@ -1,0 +1,33 @@
+{
+  "mcpServers": {
+    "kaya-verify": {
+      "command": "node",
+      "args": ["scripts/dev-verify-mcp.mjs"],
+      "cwd": ".",
+      "enabledTools": [
+        "connect_app",
+        "close_app",
+        "capture_screenshot",
+        "click_element",
+        "focus_element",
+        "type_text",
+        "wait_for_element",
+        "get_element_text",
+        "inspect_ui",
+        "get_app_state"
+      ]
+    },
+    "kaya-verify-evidence": {
+      "command": "node",
+      "args": ["scripts/dev-verify-evidence-mcp.mjs"],
+      "cwd": ".",
+      "enabledTools": [
+        "list_runs",
+        "get_trace",
+        "read_backend_log",
+        "get_scenario_evidence",
+        "get_report"
+      ]
+    }
+  }
+}

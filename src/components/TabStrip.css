@@ -1,0 +1,308 @@
+/* Tab strip —— 全部颜色走 :root 设计变量,与 app 其他区域一致 */
+.tab-strip {
+  display: flex;
+  align-items: flex-end;
+  height: 32px;
+  background: var(--bg-soft);
+  padding: 0 4px;
+  gap: 0;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex-shrink: 0;
+}
+.tab-strip::-webkit-scrollbar {
+  height: 0;
+}
+
+.tab-strip-tab {
+  display: flex;
+  align-items: center;
+  padding: 0 10px 0 12px;
+  height: 28px;
+  margin-top: 4px;
+  gap: 6px;
+  border-radius: 6px 6px 0 0;
+  color: var(--text-dim);
+  cursor: pointer;
+  min-width: 80px;
+  max-width: 180px;
+  position: relative;
+  border-bottom: 2px solid transparent;
+  user-select: none;
+  -webkit-user-select: none;
+  flex-shrink: 0;
+  /* Round-119 → round-120 follow-up: WKWebView on macOS captures
+   * drag-related mouse events when the element is `draggable=true`
+   * even when the native dragstart never fires — the OS-level drag
+   * handler intercepts mousedown/mousemove/mouseup BEFORE our
+   * document-level handlers can fire, so our mousedown-based drag
+   * fallback never entered drag mode. The `draggable` attribute is
+   * kept on the JSX side for vitest/Chromium HTML5 drag tests, but
+   * the CSS `-webkit-user-drag: none` + `user-drag: none` tells
+   * WebKit to skip the native drag handler so the mouse-based path
+   * works. Chromium ignores both properties.
+   *
+   * Round-120 follow-up: WebKit on macOS still shows a faint
+   * blue-tinted selection "ghost" on the tab title during the drag
+   * even with `user-select: none` — the WebKit-specific
+   * `-webkit-user-select: none` plus `-webkit-user-drag: none`
+   * together fully suppress both text-selection AND the drag
+   * selection highlight that ships with WKWebView's native drag
+   * handler. Without `-webkit-user-drag: none` the highlight is
+   * unmistakable; with both, the tab renders as a clean
+   * translucent opacity (set via [data-dragging="true"]) for the
+   * drag duration only. */
+  -webkit-user-drag: none;
+  user-drag: none;
+}
+.tab-strip-tab:hover {
+  color: var(--text);
+}
+/* 键盘可达(round 审计):role="tab" + tabIndex 已有,补可见焦点环,
+   否则键盘 Tab 到 tab 上没有任何视觉反馈。 */
+.tab-strip-tab:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -2px;
+}
+/* active tab 背景与下方 terminal pane 同色(var(--bg)),
+   形成"tab 与内容区相连"的经典暗示;inactive 透明透出 strip 底色。 */
+.tab-strip-tab--active {
+  color: var(--text);
+  background: var(--bg);
+  border-bottom-color: var(--accent);
+}
+.tab-strip-tab--dead {
+  opacity: 0.5;
+}
+
+/* Round-118: dragging visual feedback. The HTML5 native DnD ghost
+ * image is a semi-transparent browser snapshot of the tab; without
+ * these styles the user can't tell which tab they're actually
+ * dragging (especially across fast mouse motion). opacity 0.4 keeps
+ * the tab visible in its slot (so the user doesn't lose context) but
+ * clearly marks it as "in flight". */
+.tab-strip-tab[data-dragging="true"] {
+  opacity: 0.4;
+}
+
+/* Drop indicator: 2px vertical line rendered on the LEFT or RIGHT
+ * edge of the target tab, in the same accent color as the active tab
+ * border (var(--accent), kaya 黄). The ::before / ::after pseudo
+ * elements are positioned absolutely inside the .tab-strip-tab which
+ * already has `position: relative`. The indicator is invisible by
+ * default; it only shows when data-drop-pos is set. */
+.tab-strip-tab[data-drop-pos="before"]::before,
+.tab-strip-tab[data-drop-pos="after"]::after,
+.tab-strip-new[data-drop-pos="before"]::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  background: var(--accent);
+  border-radius: 1px;
+  pointer-events: none;
+}
+.tab-strip-tab[data-drop-pos="before"]::before {
+  left: -1px;
+}
+.tab-strip-tab[data-drop-pos="after"]::after {
+  right: -1px;
+}
+/* The `+` button is the drop target for "drag past last tab" — render
+ * the indicator on its left edge so the visual line lands in the
+ * natural gap between the last tab and the button. */
+.tab-strip-new[data-drop-pos="before"]::before {
+  left: -1px;
+}
+
+.tab-strip-tab-indicator {
+  font-size: 10px;
+  flex-shrink: 0;
+  color: var(--text-faint);
+  /* Round-120 self-review B3 fix: the indicator glyph (●/○) is
+   * rendered between tabs and can fall under a drag cursor on
+   * mouse-based drag. Mirror the user-select suppression used on
+   * the tab and close-button to suppress the WebKit selection
+   * ghost on the dragged tab's neighboring indicator. */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+}
+.tab-strip-tab--active .tab-strip-tab-indicator {
+  color: var(--accent);
+}
+.tab-strip-tab--dead .tab-strip-tab-indicator {
+  color: var(--red);
+}
+
+/* P1 (2026-08-16): AI 控制角标(🤖)。点击目标对齐 close button
+ * (20px),视觉对齐 indicator(flex-shrink: 0 + user-drag 抑制,
+ * WKWebView mouse-drag 路径下同理需要)。 */
+.tab-strip-tab-grant {
+  background: none;
+  border: none;
+  padding: 0 2px;
+  cursor: pointer;
+  border-radius: 3px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  line-height: 1;
+  width: 20px;
+  height: 20px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+}
+.tab-strip-tab-grant:hover {
+  background: var(--bg-elev);
+}
+
+/* B 工作流 task6 (2026-08-16): 交互等待角标(橙色圆点)。与 🤖
+ * (.tab-strip-tab-grant)同语义位,颜色区分:🤖 = AI 控制中,
+ * 橙点 = AI 等待用户确认。点击聚焦该 tab(见 TabButton onClick)。 */
+.tab-strip-tab-waiting {
+  flex-shrink: 0;
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  margin: 0 6px;
+  border-radius: 50%;
+  background: var(--orange);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+}
+
+.tab-strip-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  font-size: 12px;
+  /* 不设 font-family —— 继承全局字体栈(App.css html),保持全 app 一致 */
+}
+
+.tab-strip-tab-close {
+  background: none;
+  border: none;
+  color: var(--text-faint);
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+  border-radius: 3px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 16→20px:点击目标过小(a11y 审计,WCAG 建议 ≥24px,tab 高度内尽量大) */
+  width: 20px;
+  height: 20px;
+  /* 2026-09-26 误触修复:× 常驻可见 + 命中区(20×20px)远大于视觉字形
+   * (~9px)且无底色,窄 tab(min-width 80px)上右侧约 1/3 点击面都是
+   * 「关闭」,点 tab 切换时频繁误触弹关闭确认框。改为 Chrome/VSCode
+   * 语义:hover / active / focus-within(键盘 Tab 落进 ×)才显示。
+   * opacity 与 pointer-events 必须一起摘 —— 只藏视觉会留下不可见的
+   * 命中区,等于没修。focus-within 兜键盘可达性:焦点落进 × 的瞬间
+   * 父 tab 即命中 :focus-within,按钮随即可见。 */
+  opacity: 0;
+  pointer-events: none;
+  /* Same WKWebView drag-handler suppression as the parent tab —
+   * without it, a mousedown on the close button is intercepted by
+   * the OS native drag handler before our `e.target.closest(...)`
+   * guard runs, so the drag state still gets initialized on
+   * accidental close-button drags. */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+  user-drag: none;
+}
+.tab-strip-tab:hover .tab-strip-tab-close,
+.tab-strip-tab:focus-within .tab-strip-tab-close,
+.tab-strip-tab--active .tab-strip-tab-close {
+  opacity: 1;
+  pointer-events: auto;
+}
+.tab-strip-tab-close:hover {
+  background: var(--bg-elev);
+  color: var(--text);
+}
+.tab-strip-tab--active .tab-strip-tab-close {
+  color: var(--text-dim);
+}
+
+.tab-strip-new {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 8px;
+  cursor: pointer;
+  align-self: center;
+  margin-left: auto;
+  flex-shrink: 0;
+  border-radius: 3px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  /* Round-118 review fix: a positioned element is required so the
+   * `.tab-strip-new[data-drop-pos="before"]::before` indicator's
+   * `position: absolute; left: -1px` resolves against the button
+   * rather than the initial containing block. Without this the
+   * orange line would render at the top-left of the viewport.
+   *
+   * UI 审计批 4:改为 sticky right:0 —— tab 溢出横向滚动时「+」固定
+   * 在条右端,不随内容滚走(此前它在滚动容器内部,溢出即丢失新 tab
+   * 入口)。sticky 同为 positioned 元素,::before 定位语义不变;
+   * 背景需不透明,盖住从下面滚过的 tab。 */
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background: var(--bg-soft);
+  /* Round-120 self-review B3 fix: the + button is a drag-cursor
+   * target on the mouse-based drag path (round-119 fix). Without
+   * `user-select: none` (and the `-webkit-` prefix that WebKit on
+   * macOS requires), dragging across the button can leave a
+   * WebKit selection ghost for the duration of the drag — same
+   * artifact that motivated the round-119 d1c96f9 fix on
+   * `.tab-strip-tab` / `.tab-strip-tab-close`. Mirror those
+   * properties here. */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+}
+.tab-strip-new:hover {
+  color: var(--text);
+  background: var(--bg-elev);
+}
+
+.tab-strip--empty {
+  height: auto;
+  min-height: 32px;
+  justify-content: center;
+}
+.tab-strip--empty .tab-strip-new {
+  margin-left: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+/* v40 tab 重命名 inline input:撑满标题位,风格对齐 .task-panel-edit-input */
+.tab-strip-tab-rename-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  padding: 1px 4px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+}

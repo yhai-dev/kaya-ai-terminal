@@ -1,0 +1,23 @@
+.git-approval {
+  width: min(510px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  box-sizing: border-box;
+  margin: auto;
+  border-radius: var(--radius-lg, 12px);
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text);
+  padding: 24px;
+  font-size: 13px;
+  box-shadow: 0 14px 56px rgb(0 0 0 / 35%);
+}
+.git-approval::backdrop { background: rgb(0 0 0 / 60%); }
+.git-approval h2 { font-size: 18px; margin: 6px 0 12px; }
+.git-approval .git-direction { font-size: 12px; color: var(--text-dim); }
+.git-approval .write, .git-approval strong { color: var(--accent); }
+.git-approval dl { margin: 14px 0; border-block: 1px solid var(--border); padding: 6px 0; }
+.git-approval dl > div { display: grid; grid-template-columns: 7em 1fr; padding: 5px 0; gap: 10px; }
+.git-approval dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: monospace; user-select: text; }
+.git-approval p, .git-approval dt { color: var(--text-dim); line-height: 1.55; }
+.git-approval p { margin: 8px 0; }
+.git-approval .confirm-dialog-actions { margin-top: 18px; }

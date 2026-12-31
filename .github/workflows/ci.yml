@@ -1,0 +1,125 @@
+name: CI
+on:
+  push:
+    branches: [main, "release/*"]
+  pull_request:
+    branches: [main, "release/*"]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+
+jobs:
+  hygiene-and-version:
+    name: Hygiene & Version Sync
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - name: Public hygiene check (strict)
+        run: node scripts/check-public-hygiene.mjs --strict
+      - name: Secret scan on changed commits (gitleaks)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5"
+        run: |
+          set -euo pipefail
+          ZERO="0000000000000000000000000000000000000000"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            [ -n "$PR_BASE" ] && [ -n "$PR_HEAD" ] || { echo "::error::Missing PR base/head SHA"; exit 1; }
+            git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null || git fetch --no-tags origin "$PR_BASE"
+            git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null || git fetch --no-tags origin "$PR_HEAD"
+            RANGE="${PR_BASE}..${PR_HEAD}"
+          else
+            [ -n "$BEFORE_SHA" ] && [ -n "$AFTER_SHA" ] && git cat-file -e "${AFTER_SHA}^{commit}" 2>/dev/null || { echo "::error::Missing push before/after SHA"; exit 1; }
+            if [ "$BEFORE_SHA" != "$ZERO" ]; then
+              git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$BEFORE_SHA" 2>/dev/null || { echo "::error::Unreachable push before SHA ${BEFORE_SHA}"; exit 1; }
+              RANGE="${BEFORE_SHA}..${AFTER_SHA}"
+            elif [ "$(git rev-list --count "$AFTER_SHA")" -eq 1 ] && ! git rev-parse --verify "${AFTER_SHA}^" >/dev/null 2>&1; then
+              echo "::notice::Initial single-root commit; full-tree hygiene and GitHub secret scanning apply."
+              exit 0
+            elif [ "$REF_NAME" != "refs/heads/main" ] && git rev-parse --verify origin/main >/dev/null 2>&1; then
+              MBASE="$(git merge-base origin/main "$AFTER_SHA")" || { echo "::error::No common ancestor with origin/main"; exit 1; }
+              if [ "$MBASE" = "$(git rev-parse "$AFTER_SHA")" ]; then
+                echo "::notice::New branch commit already reachable from origin/main."
+                exit 0
+              fi
+              RANGE="${MBASE}..${AFTER_SHA}"
+            else
+              RANGE="$AFTER_SHA"
+            fi
+          fi
+          ARCHIVE="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -fsSL -o "$ARCHIVE" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_darwin_arm64.tar.gz"
+          echo "${GITLEAKS_SHA256}  ${ARCHIVE}" | shasum -a 256 -c -
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --redact --verbose --log-opts="$RANGE" .
+      - name: Verify 5-file version sync
+        run: |
+          set -euo pipefail
+          CARGO_VER=$(grep '^version =' src-tauri/Cargo.toml | head -1 | cut -d'"' -f2)
+          NPM_VER=$(node -p "require('./package.json').version")
+          for conf in ./src-tauri/tauri.conf.json ./src-tauri/tauri.intl.conf.json ./src-tauri/tauri.intl.dev.conf.json; do
+            CONF_VER=$(node -p "require('$conf').version")
+            if [ "$CONF_VER" != "$CARGO_VER" ] || [ "$NPM_VER" != "$CARGO_VER" ]; then
+              echo "::error::Version drift: Cargo=$CARGO_VER package.json=$NPM_VER $conf=$CONF_VER"
+              exit 1
+            fi
+          done
+
+  frontend-and-scripts:
+    name: Frontend & Scripts
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20", cache: npm }
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test
+
+  e2e:
+    name: Playwright E2E
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20", cache: npm }
+      - run: npm ci
+      - run: npx playwright install chromium
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: playwright-report, path: playwright-report/, retention-days: 7 }
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: playwright-test-results, path: test-results/, retention-days: 7 }
+
+  rust-macos:
+    name: Rust (macOS)
+    runs-on: macos-15
+    timeout-minutes: 45
+    env: { CARGO_INCREMENTAL: "0" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { toolchain: "1.96.0", components: "rustfmt, clippy" }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo test --locked --workspace --exclude kaya-cli -- --test-threads=4
+      - run: cargo test --locked -p kaya-cli -- --test-threads=4 < /dev/null
+      - run: cargo check --locked -p kaya --no-default-features --features isolated-test
+      - run: cargo clippy --locked --workspace --exclude kaya-cli --all-targets -- -W clippy::correctness -W clippy::suspicious

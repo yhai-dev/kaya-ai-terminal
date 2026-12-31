@@ -1,0 +1,2 @@
+# Unified diff patches use single-space empty context lines and are SHA-256 locked.
+*.patch -whitespace

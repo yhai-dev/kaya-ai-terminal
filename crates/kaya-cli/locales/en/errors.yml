@@ -1,0 +1,7 @@
+reconnect:
+  success: Reconnected ✓
+  failed: 'Reconnect failed: {{error}}'
+  inProgress: Reconnect already in progress
+  initiated: Reconnecting…
+shell:
+  sessionLost: Shell session disconnected

@@ -1,0 +1,18 @@
+dialog.overview-tab-dialog { background: var(--bg-sidebar); padding: 20px; width: min(428px, calc(100vw - 24px)); }
+.overview-tab-dialog header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.overview-tab-dialog h2 { font-size: 17px; }
+.overview-tab-dialog fieldset { border: 0; min-width: 0; padding: 0; margin: 0; }
+.overview-tab-dialog .project-dialog-segment { display: flex; margin-bottom: 14px; }
+.overview-tab-dialog .project-dialog-segment button { flex: 1; height: 32px; font-size: 13px; }
+.overview-tab-dialog label { color: var(--text-dim); gap: 6px; margin-bottom: 14px; }
+.overview-tab-dialog .agents-runtime-field :is(input[type=text], select) { background: var(--bg-elev); height: 36px; font-size: 13px; }
+.overview-tab-dialog p { overflow-wrap: anywhere; font-size: 12px; }
+.overview-tab-dialog .agents-runtime-actions { padding-top: 14px; border-top: 1px solid var(--border); }
+.overview-tab-dialog .agents-runtime-actions button { height: 32px; font-size: 13px; }
+.overview-tab-dialog button[type=submit] { background: var(--accent); color: var(--on-accent); font-weight: 600; border: 0; }
+.overview-tab-dialog button[type=submit]:hover:not(:disabled) { background: var(--accent-hover); color: var(--on-accent); }
+.overview-tab-dialog textarea { width: 100%; min-height: 52px; resize: vertical; }
+.overview-tab-dialog small { color: var(--text-dim); font-size: 12px; }
+.overview-task-draft { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; background: var(--bg-soft); padding: 4px 8px; font-size: 12px; }
+.overview-task-draft textarea { min-width: 64px; flex: 1; resize: none; padding: 5px; }
+.overview-task-draft span { color: var(--orange); }

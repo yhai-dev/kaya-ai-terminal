@@ -1,0 +1,814 @@
+#![allow(dead_code)]
+//! L5c1 契约核心：托管 PTY 运行时状态结构、`HostPtyWriter` 分块写入与只读查询入口。
+//! 锁序不变量：绝不持 `inner` 锁执行 UDS RPC、`HostedUiDispatcher::detach`、
+//! `HostedUiDrainHandle` 析构、`PtyHostManager` 内部锁或 `ui_rpc_lock`。
+
+use kaya_core::pty::{
+    agy_status::AgyDisplay, pane_writer::PaneWriteDomain, session::SharedWriter, FgDetectFd,
+    TerminalHistoryEntry,
+};
+use parking_lot::Mutex;
+use portable_pty::MasterPty;
+use std::sync::{atomic::AtomicBool, Arc};
+
+#[derive(Clone, Debug)]
+pub(crate) struct HostedCreateParams {
+    pub pane_id: String,
+    pub shell: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub env: Vec<(String, String)>,
+    pub zdotdir_path: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+    pub scrollback_enabled: bool,
+}
+
+pub(crate) struct HostedBackendAttached {
+    pub pane_id: String,
+    pub backend_session_id: String,
+    pub host_session_id: String,
+    pub shell_pid: Option<u32>,
+    pub cols: u16,
+    pub rows: u16,
+    pub alive: Arc<AtomicBool>,
+    pub domain: Arc<PaneWriteDomain>,
+    pub writer: SharedWriter,
+    pub master: Box<dyn MasterPty + Send>,
+    pub agy_display: Arc<Mutex<AgyDisplay>>,
+    pub history_entry: Arc<std::sync::Mutex<TerminalHistoryEntry>>,
+    pub fg_fd: Option<FgDetectFd>,
+    pub scrollback_enabled: Arc<AtomicBool>,
+    pub detected_agent_id: Option<String>,
+}
+
+pub(crate) struct HostedUiAttachOutcome {
+    pub gui_session_id: String,
+    pub reattached: bool,
+    pub live_snapshot_id: Option<String>,
+    pub domain: Option<Arc<PaneWriteDomain>>,
+    pub fresh_entry: Option<HostedBackendAttached>,
+    pub previous_gui_session_id: Option<String>,
+}
+
+pub(crate) enum HostedCreateOutcome {
+    Attached(HostedUiAttachOutcome),
+    FallbackInProcess,
+    Error(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HostedPaneGuiState {
+    LiveGui(String),
+    AttachingUi,
+    LiveBackend,
+    Gone,
+}
+
+#[derive(Clone)]
+pub(crate) enum HostedCloseMode {
+    Any,
+    GuiOnly,
+    BackendOnly(Option<Arc<PaneWriteDomain>>),
+    GuiOrUnattached,
+}
+
+/// 客户端侧 `zdotdir_path` 精确所有权守卫：在 `CreateSessionAck` 交付给宿主前（或
+/// 传输失败且已同步确认宿主无活会话时）负责清理临时 init 目录；移交宿主后 `disarm()`。
+pub(crate) struct ZdotdirCleanupGuard(Option<std::path::PathBuf>);
+impl ZdotdirCleanupGuard {
+    pub(crate) fn from_opt(path: Option<&str>) -> Self {
+        Self(path.map(std::path::PathBuf::from))
+    }
+    pub(crate) fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+impl Drop for ZdotdirCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(crate) mod unix_rt {
+    use super::super::{
+        hosted_credit::HostedFlowCreditSender,
+        hosted_scrollback::retire_hosted_scrollback,
+        hosted_snapshot::{PtyHostMode, PtyHostStatusDto},
+        hosted_ui::{HostedUiDispatcher, HostedUiDrainHandle, HostedUiEmitFn},
+    };
+    use crate::pty_host_client::{
+        conn::{HostEventCallback, DEFAULT_RPC_TIMEOUT},
+        manager::{PtyHostManager, PtyHostPaths},
+        HostPtyMaster, HostPtyWriter, PtyHostArtifact, WriteDispatchFn, HOST_WRITE_CHUNK_BYTES,
+    };
+    use kaya_core::pty::{
+        agy_status::AgyDisplay, pane_writer::PaneWriteDomain, session::SharedWriter, FgDetectFd,
+        TerminalHistoryEntry,
+    };
+    use kaya_pty_protocol::{ControlRequest, ControlResponse, HostId, HostSessionId, PaneId};
+    use parking_lot::Mutex;
+    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::path::PathBuf;
+    use std::sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
+        Arc, Weak,
+    };
+
+    pub(crate) const PRE_UI_BUF_MAX_BYTES: usize = 512 * 1024;
+
+    pub(crate) struct HostedPaneState {
+        pub pane_id: PaneId,
+        pub host_id: HostId,
+        pub host_session_id: HostSessionId,
+        pub log_path: PathBuf,
+        pub owner_id: String,
+        pub domain: Arc<PaneWriteDomain>,
+        pub writer: SharedWriter,
+        pub shell_pid: Option<u32>,
+        pub alive: Arc<AtomicBool>,
+        pub master: HostPtyMaster,
+        pub agy_display: Arc<Mutex<AgyDisplay>>,
+        pub history_entry: Arc<std::sync::Mutex<TerminalHistoryEntry>>,
+        pub history_seq: Arc<Mutex<u64>>,
+        pub fg_fd: Option<FgDetectFd>,
+        pub scrollback_enabled: Arc<AtomicBool>,
+        pub ui_rpc_lock: Arc<Mutex<()>>,
+        pub ui_gen: u64,
+        pub attaching_ui: bool,
+        pub pre_ui_buf: VecDeque<(u64, Vec<u8>)>,
+        pub pre_ui_buf_bytes: usize,
+        pub pre_ui_overflowed: bool,
+        pub ui: Option<HostedUiDispatcher>,
+        pub ui_emit_fn: Option<HostedUiEmitFn>,
+        pub ui_credit_active: Option<Arc<Mutex<bool>>>,
+    }
+
+    impl HostedPaneState {
+        pub(crate) fn push_pre_ui(&mut self, host_seq: u64, data: Vec<u8>) {
+            if data.is_empty() {
+                return;
+            }
+            if data.len() > PRE_UI_BUF_MAX_BYTES {
+                self.pre_ui_buf.clear();
+                self.pre_ui_overflowed = true;
+                let tail = data[data.len() - PRE_UI_BUF_MAX_BYTES..].to_vec();
+                self.pre_ui_buf_bytes = tail.len();
+                self.pre_ui_buf.push_back((host_seq, tail));
+                return;
+            }
+            while self.pre_ui_buf_bytes + data.len() > PRE_UI_BUF_MAX_BYTES {
+                let Some((_, dropped)) = self.pre_ui_buf.pop_front() else {
+                    break;
+                };
+                self.pre_ui_buf_bytes = self.pre_ui_buf_bytes.saturating_sub(dropped.len());
+                self.pre_ui_overflowed = true;
+            }
+            self.pre_ui_buf_bytes += data.len();
+            self.pre_ui_buf.push_back((host_seq, data));
+        }
+    }
+
+    #[derive(Default)]
+    pub(crate) struct HostedRuntimeInner {
+        pub shutting_down: bool,
+        pub shutdown_all_active: bool,
+        pub shutdown_epoch: u64,
+        pub last_error: Option<String>,
+        pub panes: HashMap<PaneId, HostedPaneState>,
+        pub session_to_pane: HashMap<(HostId, HostSessionId), PaneId>,
+        pub gui_to_pane: HashMap<String, (PaneId, HostId, HostSessionId, Arc<Mutex<bool>>)>,
+        pub boot_agents: HashMap<String, String>,
+        pub draining: HashMap<String, HostedUiDrainHandle>,
+        pub exited_sessions: VecDeque<(HostId, HostSessionId)>,
+        pub exited_pre_ui: HashMap<(HostId, HostSessionId), (VecDeque<(u64, Vec<u8>)>, bool)>,
+        pub pending_orphan_closes: HashSet<(HostId, HostSessionId)>,
+        pub pending_orphan_panes: HashMap<(HostId, HostSessionId), PaneId>,
+        pub cleared_hosts: VecDeque<HostId>,
+        pub inflight_attaches: HashMap<u64, ((HostId, HostSessionId), bool)>,
+        pub next_attach_token: u64,
+    }
+
+    impl HostedRuntimeInner {
+        pub(crate) fn is_stopping(&self) -> bool {
+            self.shutting_down || self.shutdown_all_active
+        }
+        pub(crate) fn epoch_if_running(&self) -> Option<u64> {
+            (!self.is_stopping()).then_some(self.shutdown_epoch)
+        }
+        pub(crate) fn is_stopped_or_stale(&self, epoch: u64) -> bool {
+            self.is_stopping() || self.shutdown_epoch != epoch
+        }
+        pub(crate) fn record_cleared_host(&mut self, hid: HostId) {
+            if !self.cleared_hosts.contains(&hid) {
+                self.cleared_hosts.push_back(hid);
+                if self.cleared_hosts.len() > 1024 {
+                    self.cleared_hosts.pop_front();
+                }
+            }
+        }
+        pub(crate) fn prune_finished_draining(&mut self) -> Vec<HostedUiDrainHandle> {
+            let done: Vec<String> = self
+                .draining
+                .iter()
+                .filter_map(|(k, h)| h.is_finished().then(|| k.clone()))
+                .collect();
+            done.into_iter()
+                .filter_map(|k| self.draining.remove(&k))
+                .collect()
+        }
+    }
+
+    pub(crate) struct HostedRuntimeCore {
+        pub paths: PtyHostPaths,
+        pub manager: Arc<PtyHostManager>,
+        pub credit_sender: Arc<HostedFlowCreditSender>,
+        pub connect_gate: Arc<Mutex<()>>,
+        pub inner: Mutex<HostedRuntimeInner>,
+        teardown_done: AtomicBool,
+        #[cfg(test)]
+        pub overflow_detach_done: std::sync::atomic::AtomicUsize,
+    }
+
+    pub(crate) fn retire_credit_token(
+        core: &HostedRuntimeCore,
+        token: Option<Arc<Mutex<bool>>>,
+        host_id: &HostId,
+        hs: &HostSessionId,
+    ) {
+        if let Some(tok) = token {
+            let mut active = tok.lock();
+            *active = false;
+            core.credit_sender.cancel(host_id, hs);
+        } else {
+            core.credit_sender.cancel(host_id, hs);
+        }
+    }
+
+    pub(crate) fn note_credit_released_with_hook(
+        core: &HostedRuntimeCore,
+        sid: &str,
+        frames: u64,
+        bytes: u64,
+        before_token_lock: impl FnOnce(),
+    ) -> bool {
+        let Some((_, hid, hs, token)) = core.inner.lock().gui_to_pane.get(sid).cloned() else {
+            return false;
+        };
+        before_token_lock();
+        let active = token.lock();
+        if !*active {
+            return false;
+        }
+        core.credit_sender
+            .enqueue(hid, hs, u32::try_from(frames).unwrap_or(u32::MAX), bytes)
+    }
+
+    impl HostedRuntimeCore {
+        fn drain_nonblocking(&self) {
+            let (uis, drains, retire) = {
+                let mut g = self.inner.lock();
+                g.shutting_down = true;
+                g.session_to_pane.clear();
+                g.gui_to_pane.clear();
+                g.boot_agents.clear();
+                g.exited_sessions.clear();
+                g.exited_pre_ui.clear();
+                g.pending_orphan_closes.clear();
+                g.pending_orphan_panes.clear();
+                g.cleared_hosts.clear();
+                for (_, cancelled) in g.inflight_attaches.values_mut() {
+                    *cancelled = true;
+                }
+                let (mut uis, mut retire) = (Vec::new(), Vec::new());
+                for (_, mut p) in g.panes.drain() {
+                    uis.extend(p.ui.take());
+                    retire.push((
+                        p.log_path,
+                        p.owner_id,
+                        p.fg_fd,
+                        p.ui_credit_active.take(),
+                        p.host_id,
+                        p.host_session_id,
+                    ));
+                }
+                let drains: Vec<_> = g.draining.drain().map(|(_, h)| h).collect();
+                (uis, drains, retire)
+            };
+            uis.into_iter().for_each(HostedUiDispatcher::detach);
+            drop(drains);
+            for (path, owner, fg, tok, hid, hs) in retire {
+                retire_hosted_scrollback(&path, &owner);
+                retire_credit_token(self, tok, &hid, &hs);
+                drop(fg);
+            }
+        }
+        pub(crate) fn teardown_blocking(&self) {
+            self.drain_nonblocking();
+            let _cg = self.connect_gate.lock();
+            if !self.teardown_done.swap(true, SeqCst) {
+                self.credit_sender.shutdown();
+                self.manager.detach_all_clients();
+            }
+        }
+    }
+
+    impl Drop for HostedRuntimeCore {
+        fn drop(&mut self) {
+            self.drain_nonblocking();
+            if !self.teardown_done.swap(true, SeqCst) {
+                let (cg, credit, mgr) = (
+                    Arc::clone(&self.connect_gate),
+                    Arc::clone(&self.credit_sender),
+                    Arc::clone(&self.manager),
+                );
+                let _ = std::thread::Builder::new()
+                    .name("pty-host-teardown".into())
+                    .spawn(move || {
+                        let _cg = cg.lock();
+                        credit.shutdown();
+                        mgr.detach_all_clients();
+                    });
+            }
+        }
+    }
+
+    pub(crate) fn make_hosted_writer(
+        manager: &Arc<PtyHostManager>,
+        host_id: HostId,
+        host_session_id: HostSessionId,
+        alive: Arc<AtomicBool>,
+    ) -> SharedWriter {
+        let (weak, req_seq) = (Arc::downgrade(manager), AtomicU64::new(1));
+        let dispatch: WriteDispatchFn = Arc::new(move |bytes: &[u8]| {
+            if bytes.len() > HOST_WRITE_CHUNK_BYTES {
+                return Err("pty_host_write_chunk_too_large".into());
+            }
+            let mgr = weak.upgrade().ok_or("pty_host_manager_dropped")?;
+            let conn = mgr.conn_for_host(&host_id).ok_or("pty_host_disconnected")?;
+            let req = ControlRequest::WriteInput {
+                host_session_id: host_session_id.clone(),
+                request_id: req_seq.fetch_add(1, SeqCst),
+                data: bytes.to_vec(),
+            };
+            match conn.rpc(&req, DEFAULT_RPC_TIMEOUT) {
+                Ok((ControlResponse::Ok, None)) => Ok(()),
+                Ok((ControlResponse::Error { code, .. }, _)) => {
+                    Err(format!("pty_host_write_error:{code:?}"))
+                }
+                Err(code) => Err(format!("pty_host_write_rpc:{code:?}")),
+                Ok(_) => Err("pty_host_write_invalid_resp".into()),
+            }
+        });
+        Arc::new(Mutex::new(Box::new(HostPtyWriter::new(alive, dispatch))))
+    }
+
+    pub(crate) struct HostedRuntime {
+        pub(crate) core: Option<Arc<HostedRuntimeCore>>,
+    }
+    impl Default for HostedRuntime {
+        fn default() -> Self {
+            Self::disabled()
+        }
+    }
+    impl Drop for HostedRuntime {
+        fn drop(&mut self) {
+            if let Some(core) = self.core.as_ref() {
+                core.teardown_blocking();
+            }
+        }
+    }
+
+    impl HostedRuntime {
+        pub(crate) fn disabled() -> Self {
+            Self { core: None }
+        }
+        pub(crate) fn new_with_event_router(
+            paths: PtyHostPaths,
+            artifact: Option<PtyHostArtifact>,
+            client_version: String,
+            build_router: impl FnOnce(Weak<HostedRuntimeCore>) -> HostEventCallback,
+        ) -> Self {
+            let core = Arc::new_cyclic(|weak: &Weak<HostedRuntimeCore>| {
+                let manager = Arc::new(PtyHostManager::new(
+                    paths.clone(),
+                    artifact,
+                    client_version,
+                    build_router(Weak::clone(weak)),
+                ));
+                let credit_sender = Arc::new(HostedFlowCreditSender::new(&manager));
+                HostedRuntimeCore {
+                    paths,
+                    manager,
+                    credit_sender,
+                    connect_gate: Arc::new(Mutex::new(())),
+                    inner: Mutex::new(HostedRuntimeInner::default()),
+                    teardown_done: AtomicBool::new(false),
+                    #[cfg(test)]
+                    overflow_detach_done: std::sync::atomic::AtomicUsize::new(0),
+                }
+            });
+            Self { core: Some(core) }
+        }
+        pub(crate) fn new_enabled(
+            paths: PtyHostPaths,
+            artifact: Option<PtyHostArtifact>,
+            ver: String,
+        ) -> Self {
+            Self::new_with_event_router(
+                paths,
+                artifact,
+                ver,
+                super::super::hosted_events::build_event_router,
+            )
+        }
+        pub(crate) fn is_enabled(&self) -> bool {
+            self.core.is_some()
+        }
+        pub(crate) fn backend_attach_surviving_sessions(
+            &self,
+            catalog: &kaya_core::agents::catalog::Catalog,
+        ) -> Vec<super::HostedBackendAttached> {
+            self.core
+                .as_ref()
+                .map(|c| super::super::hosted_attach::backend_attach_surviving_sessions(c, catalog))
+                .unwrap_or_default()
+        }
+        pub(crate) fn note_credit_released(&self, sid: &str, frames: u64, bytes: u64) -> bool {
+            self.core
+                .as_ref()
+                .is_some_and(|c| note_credit_released_with_hook(c, sid, frames, bytes, || {}))
+        }
+        pub(crate) fn live_pane_ids(&self) -> Vec<String> {
+            self.core
+                .as_ref()
+                .map(|c| c.manager.status_snapshot().live_pane_ids)
+                .unwrap_or_default()
+        }
+        pub(crate) fn status_dto(&self) -> PtyHostStatusDto {
+            let Some(core) = self.core.as_ref() else {
+                return PtyHostStatusDto::in_process();
+            };
+            let snap = core.manager.status_snapshot();
+            let live: HashSet<&str> = snap.live_pane_ids.iter().map(String::as_str).collect();
+            let (live_pane_agents, local_err) = {
+                let g = core.inner.lock();
+                let agents = g
+                    .boot_agents
+                    .iter()
+                    .filter(|(k, _)| live.contains(k.as_str()))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                (agents, g.last_error.clone())
+            };
+            let mode = if snap.available {
+                PtyHostMode::Hosted
+            } else {
+                PtyHostMode::Degraded
+            };
+            PtyHostStatusDto {
+                mode,
+                host_count: snap.active_host_count,
+                live_sessions: snap.live_pane_ids.len(),
+                live_pane_ids: snap.live_pane_ids,
+                live_pane_agents,
+                degraded_reason: (mode != PtyHostMode::Hosted)
+                    .then(|| snap.last_error.or(local_err))
+                    .flatten(),
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+mod stub_rt {
+    use super::super::hosted_snapshot::PtyHostStatusDto;
+    #[derive(Default)]
+    pub(crate) struct HostedRuntime;
+    impl HostedRuntime {
+        pub(crate) fn disabled() -> Self {
+            Self
+        }
+        pub(crate) fn is_enabled(&self) -> bool {
+            false
+        }
+        pub(crate) fn backend_attach_surviving_sessions(
+            &self,
+            _: &kaya_core::agents::catalog::Catalog,
+        ) -> Vec<super::HostedBackendAttached> {
+            Vec::new()
+        }
+        pub(crate) fn note_credit_released(&self, _: &str, _: u64, _: u64) -> bool {
+            false
+        }
+        pub(crate) fn live_pane_ids(&self) -> Vec<String> {
+            Vec::new()
+        }
+        pub(crate) fn status_dto(&self) -> PtyHostStatusDto {
+            PtyHostStatusDto::in_process()
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) use stub_rt::HostedRuntime;
+#[cfg(unix)]
+pub(crate) use unix_rt::HostedRuntime;
+
+impl HostedRuntime {
+    pub(crate) fn try_create_or_attach_hosted(
+        &self,
+        params: HostedCreateParams,
+        ledger: Arc<kaya_core::pty::parser_credit::ParserCreditLedger>,
+        emit_fn: super::hosted_ui::HostedUiEmitFn,
+        snaps: &super::hosted_snapshot::LiveAttachSnapshotStore,
+    ) -> HostedCreateOutcome {
+        let mut zdot_guard = ZdotdirCleanupGuard::from_opt(params.zdotdir_path.as_deref());
+        let pane_id = match kaya_pty_protocol::PaneId::parse(&params.pane_id) {
+            Ok(id) => id,
+            Err(e) => return HostedCreateOutcome::Error(format!("invalid_pane_id:{e:?}")),
+        };
+        #[cfg(unix)]
+        return match self.core.as_ref() {
+            Some(c) => {
+                zdot_guard.disarm();
+                super::hosted_create::try_create_or_attach_hosted(
+                    c, pane_id, params, ledger, emit_fn, snaps, None,
+                )
+            }
+            None => HostedCreateOutcome::FallbackInProcess,
+        };
+        #[cfg(not(unix))]
+        {
+            let _ = (pane_id, params, ledger, emit_fn, snaps, &mut zdot_guard);
+            HostedCreateOutcome::FallbackInProcess
+        }
+    }
+}
+
+type SnapStore = super::hosted_snapshot::LiveAttachSnapshotStore;
+
+#[cfg(unix)]
+impl HostedRuntime {
+    pub(crate) fn detach_ui_by_gui_session_id(
+        &self,
+        sid: &str,
+        snaps: &SnapStore,
+    ) -> Option<String> {
+        self.core
+            .as_ref()
+            .and_then(|c| super::hosted_lifecycle::detach_ui_by_gui_session_id(c, sid, snaps))
+    }
+    pub(crate) fn close_hosted_session(&self, target: &str, snaps: &SnapStore) -> bool {
+        self.core
+            .as_ref()
+            .is_some_and(|c| super::hosted_lifecycle::close_hosted_session(c, target, snaps))
+    }
+    pub(crate) fn close_hosted_with_mode(
+        &self,
+        target: &str,
+        mode: HostedCloseMode,
+        snaps: &SnapStore,
+    ) -> bool {
+        self.core.as_ref().is_some_and(|c| {
+            super::hosted_lifecycle::close_hosted_with_mode(c, target, mode, snaps)
+        })
+    }
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.core
+            .as_ref()
+            .is_some_and(|c| c.inner.lock().is_stopping())
+    }
+    pub(crate) fn resize_hosted_pane(&self, sid: &str, c: u16, r: u16) -> Result<bool, String> {
+        self.core.as_ref().map_or(Ok(false), |rt| {
+            super::hosted_lifecycle::resize_hosted_pane(rt, sid, c, r)
+        })
+    }
+    pub(crate) fn set_scrollback_persistence_all(&self, enabled: bool) {
+        if let Some(c) = self.core.as_ref() {
+            super::hosted_lifecycle::set_scrollback_persistence_all(c, enabled);
+        }
+    }
+    pub(crate) fn detach_all_clients(&self) {
+        if let Some(c) = self.core.as_ref() {
+            super::hosted_lifecycle::detach_all_clients(c);
+        }
+    }
+    pub(crate) fn shutdown_all(&self, snaps: &SnapStore, timeout_ms: u64) -> u32 {
+        self.core.as_ref().map_or(0, |c| {
+            super::hosted_lifecycle::shutdown_all(c, snaps, timeout_ms)
+        })
+    }
+    fn peek_live_pane_identity(
+        core: &unix_rt::HostedRuntimeCore,
+        pid: &kaya_pty_protocol::PaneId,
+    ) -> Option<(kaya_pty_protocol::HostId, kaya_pty_protocol::HostSessionId)> {
+        let g = core.inner.lock();
+        if g.is_stopping() {
+            return None;
+        }
+        let p = g.panes.get(pid)?;
+        p.alive
+            .load(std::sync::atomic::Ordering::SeqCst)
+            .then(|| (p.host_id.clone(), p.host_session_id.clone()))
+    }
+
+    pub(crate) fn backend_entry_for_pane(&self, pane_id: &str) -> Option<HostedBackendAttached> {
+        let core = self.core.as_ref()?;
+        let pid = kaya_pty_protocol::PaneId::parse(pane_id).ok()?;
+        let (hid, hs) = Self::peek_live_pane_identity(core, &pid)?;
+        let conn = core.manager.conn_for_host(&hid).filter(|c| c.is_alive())?;
+        let out = {
+            let g = core.inner.lock();
+            if g.is_stopping() || !conn.is_alive() {
+                None
+            } else if let Some(p) = g.panes.get(&pid).filter(|p| {
+                p.host_id == hid
+                    && p.host_session_id == hs
+                    && p.alive.load(std::sync::atomic::Ordering::SeqCst)
+            }) {
+                p.master.get_size().ok().map(|sz| HostedBackendAttached {
+                    pane_id: pane_id.to_owned(),
+                    backend_session_id: format!("hosted-bg-{}", uuid::Uuid::new_v4()),
+                    host_session_id: p.host_session_id.as_str().to_owned(),
+                    shell_pid: p.shell_pid,
+                    cols: sz.cols,
+                    rows: sz.rows,
+                    alive: Arc::clone(&p.alive),
+                    domain: Arc::clone(&p.domain),
+                    writer: Arc::clone(&p.writer),
+                    master: Box::new(p.master.clone()),
+                    agy_display: Arc::clone(&p.agy_display),
+                    history_entry: Arc::clone(&p.history_entry),
+                    fg_fd: p.fg_fd.as_ref().and_then(FgDetectFd::try_clone),
+                    scrollback_enabled: Arc::clone(&p.scrollback_enabled),
+                    detected_agent_id: g.boot_agents.get(pane_id).cloned(),
+                })
+            } else {
+                None
+            }
+        };
+        drop(conn);
+        out
+    }
+    fn pane_ui_state(p: &unix_rt::HostedPaneState) -> HostedPaneGuiState {
+        match &p.ui {
+            Some(u) => HostedPaneGuiState::LiveGui(u.gui_session_id.clone()),
+            None if p.attaching_ui => HostedPaneGuiState::AttachingUi,
+            None => HostedPaneGuiState::LiveBackend,
+        }
+    }
+    /// 仅查 `core.inner.panes` 的关闭态快照（不依赖 `conn.is_alive()`，以处理瞬时断连时的残留窗格）。
+    pub(crate) fn pane_close_state(
+        &self,
+        pane_id: &str,
+    ) -> Option<(Arc<PaneWriteDomain>, HostedPaneGuiState)> {
+        let core = self.core.as_ref()?;
+        let pid = kaya_pty_protocol::PaneId::parse(pane_id).ok()?;
+        let g = core.inner.lock();
+        (!g.is_stopping())
+            .then(|| {
+                g.panes
+                    .get(&pid)
+                    .map(|p| (Arc::clone(&p.domain), Self::pane_ui_state(p)))
+            })
+            .flatten()
+    }
+    pub(crate) fn pane_state_snapshot(
+        &self,
+        pane_id: &str,
+    ) -> Option<(Arc<PaneWriteDomain>, HostedPaneGuiState)> {
+        let core = self.core.as_ref()?;
+        let pid = kaya_pty_protocol::PaneId::parse(pane_id).ok()?;
+        let (hid, hs) = Self::peek_live_pane_identity(core, &pid)?;
+        let conn = core.manager.conn_for_host(&hid).filter(|c| c.is_alive())?;
+        let snap = {
+            let g = core.inner.lock();
+            if g.is_stopping() || !conn.is_alive() {
+                None
+            } else {
+                g.panes
+                    .get(&pid)
+                    .filter(|p| {
+                        p.host_id == hid
+                            && p.host_session_id == hs
+                            && p.alive.load(std::sync::atomic::Ordering::SeqCst)
+                    })
+                    .map(|p| (Arc::clone(&p.domain), Self::pane_ui_state(p)))
+            }
+        };
+        drop(conn);
+        snap
+    }
+    pub(crate) fn pane_gui_state(&self, pane_id: &str) -> HostedPaneGuiState {
+        self.pane_state_snapshot(pane_id)
+            .map_or(HostedPaneGuiState::Gone, |(_, st)| st)
+    }
+    pub(crate) fn pane_domain(&self, pane_id: &str) -> Option<Arc<PaneWriteDomain>> {
+        self.pane_state_snapshot(pane_id).map(|(d, _)| d)
+    }
+    #[cfg(test)]
+    pub(crate) fn test_credit_enqueued_totals(&self) -> (u64, u64) {
+        self.core
+            .as_ref()
+            .map_or((0, 0), |c| c.credit_sender.test_enqueued_totals())
+    }
+}
+
+#[cfg(not(unix))]
+impl HostedRuntime {
+    pub(crate) fn detach_ui_by_gui_session_id(&self, _: &str, _: &SnapStore) -> Option<String> {
+        None
+    }
+    pub(crate) fn close_hosted_session(&self, _: &str, _: &SnapStore) -> bool {
+        false
+    }
+    pub(crate) fn close_hosted_with_mode(
+        &self,
+        _: &str,
+        _: HostedCloseMode,
+        _: &SnapStore,
+    ) -> bool {
+        false
+    }
+    pub(crate) fn is_stopping(&self) -> bool {
+        false
+    }
+    pub(crate) fn pane_close_state(
+        &self,
+        _: &str,
+    ) -> Option<(Arc<PaneWriteDomain>, HostedPaneGuiState)> {
+        None
+    }
+    pub(crate) fn resize_hosted_pane(&self, _: &str, _: u16, _: u16) -> Result<bool, String> {
+        Ok(false)
+    }
+    pub(crate) fn set_scrollback_persistence_all(&self, _: bool) {}
+    pub(crate) fn detach_all_clients(&self) {}
+    pub(crate) fn shutdown_all(&self, _: &SnapStore, _: u64) -> u32 {
+        0
+    }
+    pub(crate) fn backend_entry_for_pane(&self, _: &str) -> Option<HostedBackendAttached> {
+        None
+    }
+    pub(crate) fn pane_state_snapshot(
+        &self,
+        _: &str,
+    ) -> Option<(Arc<PaneWriteDomain>, HostedPaneGuiState)> {
+        None
+    }
+    pub(crate) fn pane_gui_state(&self, _: &str) -> HostedPaneGuiState {
+        HostedPaneGuiState::Gone
+    }
+    pub(crate) fn pane_domain(&self, _: &str) -> Option<Arc<PaneWriteDomain>> {
+        None
+    }
+}
+
+impl HostedRuntime {
+    pub(crate) fn retry_connect(
+        &self,
+        catalog: &kaya_core::agents::catalog::Catalog,
+    ) -> (
+        super::hosted_snapshot::PtyHostStatusDto,
+        Vec<HostedBackendAttached>,
+    ) {
+        let attached = self.backend_attach_surviving_sessions(catalog);
+        (self.status_dto(), attached)
+    }
+
+    pub(crate) fn retry_connect_with_snapshots(
+        &self,
+        catalog: &kaya_core::agents::catalog::Catalog,
+        snaps: &SnapStore,
+    ) -> (
+        super::hosted_snapshot::PtyHostStatusDto,
+        Vec<HostedBackendAttached>,
+    ) {
+        #[cfg(unix)]
+        let attached = self
+            .core
+            .as_ref()
+            .map(|c| {
+                super::hosted_attach::backend_attach_surviving_sessions_with_snaps(
+                    c,
+                    catalog,
+                    Some(snaps),
+                )
+            })
+            .unwrap_or_default();
+        #[cfg(not(unix))]
+        let attached = {
+            let _ = snaps;
+            self.backend_attach_surviving_sessions(catalog)
+        };
+        (self.status_dto(), attached)
+    }
+}
+
+#[cfg(test)]
+#[path = "hosted_test.rs"]
+mod tests;

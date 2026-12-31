@@ -1,0 +1,76 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "kaya",
+  "version": "4.0.0-rc.2",
+  "identifier": "com.kaya",
+  "build": {
+    "beforeDevCommand": "node scripts/build-agent-observer.mjs --debug && node scripts/build-pty-host.mjs --debug && npm run dev",
+    "devUrl": "http://localhost:1430",
+    "beforeBuildCommand": "node scripts/build-agent-observer.mjs && node scripts/build-pty-host.mjs && npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "kaya — Mission Control for AI Coding Agents",
+        "width": 800,
+        "height": 600
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https: http://localhost:* http://127.0.0.1:* http://[::1]:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src 'none'"
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "kaya"
+        ]
+      }
+    },
+    "updater": {
+      "endpoints": [
+        "https://www.yunhouai.com/downloads/kaya/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFBOUVFQzdBMDNBQjY1MUQKUldRZFphc0RldXllR2tSd0FUTThscXdaNWw0YWpXZERqYTArSFlSQ3ZXMTZOa0pkbnVJRUQxRUYK"
+    }
+  },
+  "bundle": {
+    "resources": {
+      "resources/agent-observation/": "agent-observation/",
+      "resources/pty-host/": "pty-host/"
+    },
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0",
+      "dmg": {
+        "background": "assets/dmg-background.png",
+        "windowPosition": {
+          "x": 200,
+          "y": 120
+        },
+        "windowSize": {
+          "width": 600,
+          "height": 400
+        },
+        "appPosition": {
+          "x": 175,
+          "y": 190
+        },
+        "applicationFolderPosition": {
+          "x": 425,
+          "y": 190
+        }
+      }
+    }
+  }
+}

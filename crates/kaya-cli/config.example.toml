@@ -1,0 +1,114 @@
+# kaya CLI config template
+# ============================================================
+# Copy to: $HOME/.kaya/config.toml
+#   cp config.example.toml ~/.kaya/config.toml
+#
+# Then edit the values you care about. Everything is Optional
+# except `llm.api_key` (empty string is rejected by validate()).
+#
+# Print the effective merged config (defaults + your overrides):
+#   kaya config show
+#
+# Print the resolved config file path on this host:
+#   kaya config path   # or: kaya where
+#
+# Edit individual keys without touching this file:
+#   kaya config set llm.api_key sk-...
+#   kaya config set llm.scrub_level aggressive
+#   kaya config unset llm.thinking
+#
+# Use a non-default config file (for tests / alt profile):
+#   kaya --config /tmp/work.toml run "fix the failing test"
+# ============================================================
+
+# ── LLM ───────────────────────────────────────────────────
+# All fields Optional. Missing fields fall back to the
+# hardcoded defaults documented inline below.
+[llm]
+
+# Required. The LLM provider's bearer token. validate() rejects
+# the empty string, so the REPL refuses to start without this.
+# TIP: skip hand-editing this file — run `kaya init` for an
+# interactive setup wizard that writes the same fields for you.
+api_key = "sk-replace-me"
+
+# Default model for chat turns. Aligned with the Tauri app's
+# v13-migration default (`deepseek-v4-flash`) — pre-round-50 the
+# CLI shipped `deepseek-chat` and the two apps diverged on first
+# launch. Override per-provider, e.g. "gpt-4o-mini",
+# "claude-sonnet-4-6", "deepseek-v4-r1", "llama3.1:8b" (Ollama).
+model = "deepseek-v4-flash"
+
+# Reasoning model used ONLY by the LLM-as-judge in
+# `audit` evaluate (Phase 2+ desktop audit feature). Leave empty
+# to fall back to `llm.model`. Tip: pair a strong judge model with
+# a cheaper chat model — DeepSeek-R1 / Claude-Opus-4.8 work well.
+reasoning_model = ""
+
+# OpenAI-compatible base URL. Empty → rig infers the preset from
+# `llm.model` (DeepSeek / OpenAI / OpenRouter / Ollama / Custom).
+# Set explicitly when running a local proxy or a region-specific
+# endpoint.
+#
+#   DeepSeek:    "https://api.deepseek.com/v1"
+#   OpenAI:      "https://api.openai.com/v1"
+#   OpenRouter:  "https://openrouter.ai/api/v1"
+#   Ollama:      "http://localhost:11434/v1"
+#   Custom:      "https://your-proxy.example.com/v1"
+base_url = ""
+
+# Enable chain-of-thought reasoning. Adds `thinking={"type":
+# "enabled"}` and `reasoning_effort` to the rig request so the
+# model streams `reasoning_delta` events before `text_delta`.
+# Default false. Ignored by models that don't support thinking.
+thinking = false
+
+# Secret / PII scrubbing level applied to LLM tool output
+# BEFORE it reaches the LLM context. ⚠️ Naming is inverted vs
+# intuition — keep this list open while editing:
+#
+#   "aggressive" — MOST redacting (replaces more patterns).
+#                  Recommended for shared machines / untrusted
+#                  chat history. DEFAULT (round-54, 2026-06-25).
+#   "balanced"   — MEDIUM. Catches PEM keys, AWS keys, common
+#                  bearer tokens, emails.
+#   "strict"     — LEAST redacting. Only the highest-confidence
+#                  secrets (PEM private keys, raw API keys).
+#
+# Anything else is rejected at startup. The frontend Settings UI
+# uses the same three names; keep them in sync.
+scrub_level = "aggressive"
+
+
+# ── run_shell tool ────────────────────────────────────────
+# These knobs feed into the LLM's `run_shell` tool execution.
+# The policy / safety / scrub gates are NOT configurable here —
+# those live in `crates/kaya-core/src/llm/policy.rs` and
+# `crates/kaya-core/src/llm/safety.rs`.
+[run_shell]
+
+# Working directory the LLM's `run_shell` subprocess inherits.
+# Empty → `resolve_yh_cwd()` falls back to `~/.kaya/`
+# (NOT `$HOME` — the LLM starts sandboxed inside the data dir).
+# Tilde and `$HOME` are expanded by the shell at exec time.
+cwd = ""
+
+# Per-command subprocess timeout, in seconds. Range: 1..=60.
+# Default 8. Beyond 60 the LLM blocks too long for an
+# interactive turn; below 1 there's no time for any real work.
+timeout_secs = 8
+
+# Per-command output cap, in bytes. Range: 1..=1048576 (1 MiB).
+# Default 102400 (100 KiB). Excess output is truncated with a
+# notice; raise this if you routinely hit the cap on legitimate
+# commands (e.g. `cat` a large JSON file).
+output_cap_bytes = 102400
+
+# Shell binary for the run_shell subprocess. Empty → `resolve_shell()`
+# walks `$SHELL` → `/bin/zsh` → `/bin/bash` (on Windows: `$SHELL` →
+# `pwsh.exe` → `powershell.exe`, Phase 1d). The LLM always runs
+# commands with `-f -c <cmd>` (no rc file loading; PowerShell uses
+# `-NoProfile -Command`) so user aliases
+# like `ls='rm -rf ...'` can't bypass the policy gate. Set this only
+# if you want to pin a specific shell (e.g. for parity with CI).
+shell = ""

@@ -1,0 +1,21 @@
+.agent-workspace {
+  display: flex;
+  flex: 1;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.agent-workspace-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.agent-workspace-main > * {
+  flex: 1;
+  min-width: 0;
+}

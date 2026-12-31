@@ -1,0 +1,17 @@
+{
+  "envelope_id": "env-act-1",
+  "type": "interactive",
+  "payload": {
+    "type": "block_actions",
+    "user": { "id": "U456" },
+    "channel": { "id": "C123" },
+    "message": { "ts": "1758300000.000200" },
+    "trigger_id": "trig-1",
+    "actions": [
+      {
+        "action_id": "kaya_grant_allow",
+        "value": "{\"t\":\"tw\",\"tab\":\"tab9\",\"agent\":\"kimi-code\",\"pid\":42,\"d\":\"allow\"}"
+      }
+    ]
+  }
+}

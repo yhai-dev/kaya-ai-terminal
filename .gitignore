@@ -1,0 +1,62 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Env / secrets — NEVER commit real API keys
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Test coverage / artifacts
+coverage/
+test-results/
+playwright-report/
+.vitest-cache/
+.e2e-coverage/
+target/
+src-tauri/resources/agent-observation/kaya-agent-observer*
+src-tauri/resources/agent-observation/manifest.json
+src-tauri/resources/pty-host/kaya-pty-host*
+src-tauri/resources/pty-host/manifest.json
+
+# 本机 cargo 覆盖配置(SMB 卷开发机把 target 放本地盘;CI 无此文件)
+.cargo/
+
+# Dev / debug artifacts that should never be committed
+localhost-recording.json
+*.har
+chrome-devtools-*.json
+
+# Brainstorming scratch space (visual companion HTML, event logs)
+.superpowers/
+
+# Git worktrees (per-round investigation workspaces)
+.worktrees/
+
+.env*.local
+
+# Third-party agent doc snapshots are fetched locally on demand, never committed
+docs/agents/*/*.md
+!docs/agents/*/INDEX.md

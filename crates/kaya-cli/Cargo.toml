@@ -1,0 +1,60 @@
+[package]
+name = "kaya-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Headless Linux/macOS CLI REPL for the kaya LLM agent."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "kaya"
+path = "src/main.rs"
+
+[dependencies]
+kaya-core = { path = "../kaya-core" }
+tokio.workspace = true
+clap.workspace = true
+rustyline.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+once_cell.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+parking_lot.workspace = true
+# i18n (round-65, 2026-07-04): CLI 字符串本地化。rust-i18n 默认 YAML
+# 后端;build.rs 把 `public/locales/{lang}/{ns}.json` 复制并转换为
+# `crates/kaya-cli/locales/{lang}/{ns}.yml` —— 单一来源在 `public/locales/`。
+rust-i18n = "3"
+# OS locale detection — `init()` 优先级 KAYA_LOCALE env > OS > "zh-CN"。
+sys-locale = "0.3"
+
+[build-dependencies]
+# serde_yaml 0.9 用来在 build.rs 里 JSON → YAML 转译
+serde_yaml = "0.9"
+serde_json = "1"
+anyhow = "1"
+
+[dev-dependencies]
+tempfile = "3"
+# `parking_lot::Mutex` for serializing env mutations in tests (matches
+# the pattern in `kaya-core/src/pty/env.rs::tests::ENV_LOCK`).
+parking_lot = { workspace = true }
+# `wiremock` for end-to-end coverage of `chat_driver::run_one_turn`
+# against a fake OpenAI-compatible `/chat/completions` endpoint. The
+# chat driver hard-builds `OpenAiCompatibleProvider` (it owns the
+# rig-core client), so injecting a mock LLMClient requires routing
+# the actual HTTP through a real server. wiremock's `MockServer`
+# gives us a real `127.0.0.1:<port>` to point `base_url` at, and
+# the SSE chunks we return look identical to a real DeepSeek /
+# OpenAI response (verified against rig-core 0.38.2's
+# `StreamingCompletionChunk` deserialization tests at
+# `providers/openai/completion/streaming.rs::tests`).
+wiremock = "0.6"

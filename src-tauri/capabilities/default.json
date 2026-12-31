@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Capability for the main window (round-122 minimal, round-129 fix, round-145 opener-scope fix). 5 permissions: core:default (Tauri core plugin defaults) + core:window:allow-close (window close IPC for App.tsx installWindowCloseIntercept in round-91) + core:window:allow-destroy (REQUIRED even though our frontend source never calls destroy() directly — @tauri-apps/api's onCloseRequested wrapper in node_modules internally runs `await this.destroy()` to complete ANY non-prevented close, and requestAppClose in src/lib/tauri.ts calls destroy() directly; removing this permission silently breaks red-X close after confirm. Regression: round-84 first granted it ('X button now closes'), round-122 removed it as '0 frontend calls', rounds 128/129 re-diagnosed the resulting 'confirm then app stays open' bug — DO NOT remove again) + opener:allow-open-url (permits the open_url IPC command itself; real use: openUrl for external chat links in src/lib/tauri.ts + macOS FDA deep link in src/components/Settings.tsx round-122) + opener:allow-default-urls (REQUIRED for open_url to actually succeed — round-145: opener:allow-open-url alone carries NO URL scope, and tauri-plugin-opener v2.5.4's open_url command rejects any URL not matching an allow-scope entry with ForbiddenUrl (src/scope.rs is_url_allowed requires an allow match; both command scope and plugins.opener config were empty). Net effect: Help→产品文档, chat links, and the Settings FDA link all silently did nothing. allow-default-urls grants scope http://* https://* mailto:* tel:* with the default app — exactly openExternalUrl's ALLOWED_EXTERNAL_SCHEMES. DO NOT remove). All 4 dead Tauri plugins (dialog/fs/shell/store) removed — see docs/superpowers/specs/2026-07-16-capabilities-minimization-design.md (its risk table predicted exactly this: 'opener:allow-open-url 不够细' — the failure was silent IPC-time, not loud boot-time). Tripwire: src-tauri/src/lib.rs::tests::capabilities_default_has_exactly_5_permissions locks this.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-close",
+    "core:window:allow-destroy",
+    "opener:allow-open-url",
+    "opener:allow-default-urls"
+  ]
+}

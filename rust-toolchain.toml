@@ -1,0 +1,9 @@
+# Pin the Rust toolchain so local dev and CI use the same version.
+# Without this, the stable channel can drift between machines / CI
+# runs and cause `cargo fmt --check` / `cargo clippy` output to differ
+# across environments (rustfmt tweaks between releases).
+#
+# Update this whenever intentionally bumping the toolchain.
+[toolchain]
+channel = "1.96.0"
+components = ["rustfmt", "clippy"]

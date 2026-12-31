@@ -1,0 +1,3468 @@
+{
+  "client_requests": [
+    {
+      "method": "account/bedrock/checkGovCloudRequirements",
+      "schema_ref": "ClientRequest.json#/oneOf/150",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/bedrock/discover",
+      "schema_ref": "ClientRequest.json#/oneOf/147",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/bedrock/setup",
+      "schema_ref": "ClientRequest.json#/oneOf/148",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/gatewayOAuth/cancel",
+      "schema_ref": "ClientRequest.json#/oneOf/118",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/gatewayOAuth/login",
+      "schema_ref": "ClientRequest.json#/oneOf/117",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/gatewayOAuth/read",
+      "schema_ref": "ClientRequest.json#/oneOf/116",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/gcp/setup",
+      "schema_ref": "ClientRequest.json#/oneOf/149",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/login/cancel",
+      "schema_ref": "ClientRequest.json#/oneOf/151",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/login/start",
+      "schema_ref": "ClientRequest.json#/oneOf/146",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/logout",
+      "schema_ref": "ClientRequest.json#/oneOf/154",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/rateLimitResetCredit/consume",
+      "schema_ref": "ClientRequest.json#/oneOf/157",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/rateLimits/read",
+      "schema_ref": "ClientRequest.json#/oneOf/156",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/read",
+      "schema_ref": "ClientRequest.json#/oneOf/179",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/securitySetup/read",
+      "schema_ref": "ClientRequest.json#/oneOf/155",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/sendAddCreditsNudgeEmail",
+      "schema_ref": "ClientRequest.json#/oneOf/160",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/usage/read",
+      "schema_ref": "ClientRequest.json#/oneOf/158",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/workspaceMessages/read",
+      "schema_ref": "ClientRequest.json#/oneOf/159",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "accountSession/list",
+      "schema_ref": "ClientRequest.json#/oneOf/152",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "accountSession/switch",
+      "schema_ref": "ClientRequest.json#/oneOf/153",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "app/installed",
+      "schema_ref": "ClientRequest.json#/oneOf/90",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "app/list",
+      "schema_ref": "ClientRequest.json#/oneOf/89",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "app/read",
+      "schema_ref": "ClientRequest.json#/oneOf/88",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "collaborationMode/list",
+      "schema_ref": "ClientRequest.json#/oneOf/132",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "command/exec",
+      "schema_ref": "ClientRequest.json#/oneOf/163",
+      "allowed": false,
+      "reason_code": "shell_denied"
+    },
+    {
+      "method": "command/exec/resize",
+      "schema_ref": "ClientRequest.json#/oneOf/166",
+      "allowed": false,
+      "reason_code": "shell_denied"
+    },
+    {
+      "method": "command/exec/terminate",
+      "schema_ref": "ClientRequest.json#/oneOf/165",
+      "allowed": false,
+      "reason_code": "shell_denied"
+    },
+    {
+      "method": "command/exec/write",
+      "schema_ref": "ClientRequest.json#/oneOf/164",
+      "allowed": false,
+      "reason_code": "shell_denied"
+    },
+    {
+      "method": "config/batchWrite",
+      "schema_ref": "ClientRequest.json#/oneOf/177",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "config/mcpServer/reload",
+      "schema_ref": "ClientRequest.json#/oneOf/138",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "config/read",
+      "schema_ref": "ClientRequest.json#/oneOf/171",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "config/value/write",
+      "schema_ref": "ClientRequest.json#/oneOf/176",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "configRequirements/read",
+      "schema_ref": "ClientRequest.json#/oneOf/178",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "environment/add",
+      "schema_ref": "ClientRequest.json#/oneOf/134",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "environment/info",
+      "schema_ref": "ClientRequest.json#/oneOf/135",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "environment/status",
+      "schema_ref": "ClientRequest.json#/oneOf/136",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "experimentalFeature/enablement/set",
+      "schema_ref": "ClientRequest.json#/oneOf/124",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "experimentalFeature/list",
+      "schema_ref": "ClientRequest.json#/oneOf/122",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "externalAgentConfig/detect",
+      "schema_ref": "ClientRequest.json#/oneOf/172",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "externalAgentConfig/import",
+      "schema_ref": "ClientRequest.json#/oneOf/173",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "externalAgentConfig/import/readHistories",
+      "schema_ref": "ClientRequest.json#/oneOf/175",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "externalAgentConfig/import/recordHistory",
+      "schema_ref": "ClientRequest.json#/oneOf/174",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "feedback/save",
+      "schema_ref": "ClientRequest.json#/oneOf/162",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "feedback/upload",
+      "schema_ref": "ClientRequest.json#/oneOf/161",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fs/copy",
+      "schema_ref": "ClientRequest.json#/oneOf/97",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fs/createDirectory",
+      "schema_ref": "ClientRequest.json#/oneOf/93",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fs/getMetadata",
+      "schema_ref": "ClientRequest.json#/oneOf/94",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fs/readDirectory",
+      "schema_ref": "ClientRequest.json#/oneOf/95",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fs/readFile",
+      "schema_ref": "ClientRequest.json#/oneOf/91",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fs/remove",
+      "schema_ref": "ClientRequest.json#/oneOf/96",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fs/unwatch",
+      "schema_ref": "ClientRequest.json#/oneOf/99",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fs/watch",
+      "schema_ref": "ClientRequest.json#/oneOf/98",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fs/writeFile",
+      "schema_ref": "ClientRequest.json#/oneOf/92",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fuzzyFileSearch",
+      "schema_ref": "ClientRequest.json#/oneOf/180",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fuzzyFileSearch/sessionStart",
+      "schema_ref": "ClientRequest.json#/oneOf/181",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fuzzyFileSearch/sessionStop",
+      "schema_ref": "ClientRequest.json#/oneOf/183",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fuzzyFileSearch/sessionUpdate",
+      "schema_ref": "ClientRequest.json#/oneOf/182",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "hooks/list",
+      "schema_ref": "ClientRequest.json#/oneOf/73",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "initialize",
+      "schema_ref": "ClientRequest.json#/oneOf/0",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "marketplace/add",
+      "schema_ref": "ClientRequest.json#/oneOf/74",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "marketplace/remove",
+      "schema_ref": "ClientRequest.json#/oneOf/75",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "marketplace/upgrade",
+      "schema_ref": "ClientRequest.json#/oneOf/76",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "mcpServer/event/stream/start",
+      "schema_ref": "ClientRequest.json#/oneOf/141",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "mcpServer/event/stream/stop",
+      "schema_ref": "ClientRequest.json#/oneOf/142",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "mcpServer/oauth/login",
+      "schema_ref": "ClientRequest.json#/oneOf/137",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "mcpServer/resource/read",
+      "schema_ref": "ClientRequest.json#/oneOf/140",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "mcpServer/tool/call",
+      "schema_ref": "ClientRequest.json#/oneOf/143",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "mcpServerStatus/list",
+      "schema_ref": "ClientRequest.json#/oneOf/139",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "memory/reset",
+      "schema_ref": "ClientRequest.json#/oneOf/38",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "memory/status",
+      "schema_ref": "ClientRequest.json#/oneOf/37",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "mock/experimentalMethod",
+      "schema_ref": "ClientRequest.json#/oneOf/133",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "model/list",
+      "schema_ref": "ClientRequest.json#/oneOf/115",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "modelProvider/capabilities/read",
+      "schema_ref": "ClientRequest.json#/oneOf/121",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "modelProvider/config/write",
+      "schema_ref": "ClientRequest.json#/oneOf/120",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "modelProvider/list",
+      "schema_ref": "ClientRequest.json#/oneOf/119",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "permissionProfile/list",
+      "schema_ref": "ClientRequest.json#/oneOf/123",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "plugin/install",
+      "schema_ref": "ClientRequest.json#/oneOf/101",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "plugin/installed",
+      "schema_ref": "ClientRequest.json#/oneOf/79",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "plugin/list",
+      "schema_ref": "ClientRequest.json#/oneOf/77",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "plugin/read",
+      "schema_ref": "ClientRequest.json#/oneOf/81",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "plugin/reconcile",
+      "schema_ref": "ClientRequest.json#/oneOf/80",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "plugin/search",
+      "schema_ref": "ClientRequest.json#/oneOf/78",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "plugin/share/checkout",
+      "schema_ref": "ClientRequest.json#/oneOf/86",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "plugin/share/delete",
+      "schema_ref": "ClientRequest.json#/oneOf/87",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "plugin/share/list",
+      "schema_ref": "ClientRequest.json#/oneOf/85",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "plugin/share/save",
+      "schema_ref": "ClientRequest.json#/oneOf/83",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "plugin/share/updateTargets",
+      "schema_ref": "ClientRequest.json#/oneOf/84",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "plugin/skill/read",
+      "schema_ref": "ClientRequest.json#/oneOf/82",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "plugin/uninstall",
+      "schema_ref": "ClientRequest.json#/oneOf/102",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "process/kill",
+      "schema_ref": "ClientRequest.json#/oneOf/169",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "process/resizePty",
+      "schema_ref": "ClientRequest.json#/oneOf/170",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "process/spawn",
+      "schema_ref": "ClientRequest.json#/oneOf/167",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "process/writeStdin",
+      "schema_ref": "ClientRequest.json#/oneOf/168",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "project/create",
+      "schema_ref": "ClientRequest.json#/oneOf/51",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "project/delete",
+      "schema_ref": "ClientRequest.json#/oneOf/55",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "project/import",
+      "schema_ref": "ClientRequest.json#/oneOf/52",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "project/list",
+      "schema_ref": "ClientRequest.json#/oneOf/49",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "project/move",
+      "schema_ref": "ClientRequest.json#/oneOf/54",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "project/read",
+      "schema_ref": "ClientRequest.json#/oneOf/50",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "project/update",
+      "schema_ref": "ClientRequest.json#/oneOf/53",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "remoteControl/client/list",
+      "schema_ref": "ClientRequest.json#/oneOf/130",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "remoteControl/client/revoke",
+      "schema_ref": "ClientRequest.json#/oneOf/131",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "remoteControl/disable",
+      "schema_ref": "ClientRequest.json#/oneOf/126",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "remoteControl/enable",
+      "schema_ref": "ClientRequest.json#/oneOf/125",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "remoteControl/pairing/start",
+      "schema_ref": "ClientRequest.json#/oneOf/128",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "remoteControl/pairing/status",
+      "schema_ref": "ClientRequest.json#/oneOf/129",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "remoteControl/status/read",
+      "schema_ref": "ClientRequest.json#/oneOf/127",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "review/start",
+      "schema_ref": "ClientRequest.json#/oneOf/114",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "rollout/compress",
+      "schema_ref": "ClientRequest.json#/oneOf/39",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "server/diagnostics",
+      "schema_ref": "ClientRequest.json#/oneOf/1",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "skills/config/write",
+      "schema_ref": "ClientRequest.json#/oneOf/100",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "skills/extraRoots/set",
+      "schema_ref": "ClientRequest.json#/oneOf/72",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "skills/list",
+      "schema_ref": "ClientRequest.json#/oneOf/71",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/approveGuardianDeniedAction",
+      "schema_ref": "ClientRequest.json#/oneOf/43",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/archive",
+      "schema_ref": "ClientRequest.json#/oneOf/12",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/attachment/add",
+      "schema_ref": "ClientRequest.json#/oneOf/29",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/attachment/list",
+      "schema_ref": "ClientRequest.json#/oneOf/30",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/attachment/remove",
+      "schema_ref": "ClientRequest.json#/oneOf/32",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/attachmentOwner/list",
+      "schema_ref": "ClientRequest.json#/oneOf/31",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/backgroundTerminals/clean",
+      "schema_ref": "ClientRequest.json#/oneOf/44",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/backgroundTerminals/list",
+      "schema_ref": "ClientRequest.json#/oneOf/45",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/backgroundTerminals/terminate",
+      "schema_ref": "ClientRequest.json#/oneOf/46",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/compact/start",
+      "schema_ref": "ClientRequest.json#/oneOf/41",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "thread/decrement_elicitation",
+      "schema_ref": "ClientRequest.json#/oneOf/16",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/delete",
+      "schema_ref": "ClientRequest.json#/oneOf/13",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/fork",
+      "schema_ref": "ClientRequest.json#/oneOf/9",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/goal/clear",
+      "schema_ref": "ClientRequest.json#/oneOf/21",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/goal/get",
+      "schema_ref": "ClientRequest.json#/oneOf/20",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/goal/set",
+      "schema_ref": "ClientRequest.json#/oneOf/19",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/guardianReview",
+      "schema_ref": "ClientRequest.json#/oneOf/68",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/increment_elicitation",
+      "schema_ref": "ClientRequest.json#/oneOf/15",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/inject_items",
+      "schema_ref": "ClientRequest.json#/oneOf/69",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/items/list",
+      "schema_ref": "ClientRequest.json#/oneOf/66",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/items/read",
+      "schema_ref": "ClientRequest.json#/oneOf/67",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/list",
+      "schema_ref": "ClientRequest.json#/oneOf/48",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/loaded/list",
+      "schema_ref": "ClientRequest.json#/oneOf/62",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/memory/read",
+      "schema_ref": "ClientRequest.json#/oneOf/36",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "thread/memoryMode/set",
+      "schema_ref": "ClientRequest.json#/oneOf/35",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/metadata/update",
+      "schema_ref": "ClientRequest.json#/oneOf/28",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/name/set",
+      "schema_ref": "ClientRequest.json#/oneOf/17",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/prediction/request",
+      "schema_ref": "ClientRequest.json#/oneOf/18",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/prepareApprovedPlan",
+      "schema_ref": "ClientRequest.json#/oneOf/70",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/queue/add",
+      "schema_ref": "ClientRequest.json#/oneOf/22",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/queue/delete",
+      "schema_ref": "ClientRequest.json#/oneOf/25",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/queue/list",
+      "schema_ref": "ClientRequest.json#/oneOf/23",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/queue/reorder",
+      "schema_ref": "ClientRequest.json#/oneOf/26",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/queue/start",
+      "schema_ref": "ClientRequest.json#/oneOf/27",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/queue/update",
+      "schema_ref": "ClientRequest.json#/oneOf/24",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/read",
+      "schema_ref": "ClientRequest.json#/oneOf/63",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/readState/update",
+      "schema_ref": "ClientRequest.json#/oneOf/64",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/appendAudio",
+      "schema_ref": "ClientRequest.json#/oneOf/108",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/appendSpeech",
+      "schema_ref": "ClientRequest.json#/oneOf/110",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/appendText",
+      "schema_ref": "ClientRequest.json#/oneOf/109",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/listVoices",
+      "schema_ref": "ClientRequest.json#/oneOf/113",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/start",
+      "schema_ref": "ClientRequest.json#/oneOf/107",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/stop",
+      "schema_ref": "ClientRequest.json#/oneOf/111",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/resume",
+      "schema_ref": "ClientRequest.json#/oneOf/8",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "thread/revert",
+      "schema_ref": "ClientRequest.json#/oneOf/47",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/sample",
+      "schema_ref": "ClientRequest.json#/oneOf/10",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/sample/cancel",
+      "schema_ref": "ClientRequest.json#/oneOf/11",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/search",
+      "schema_ref": "ClientRequest.json#/oneOf/60",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/searchOccurrences",
+      "schema_ref": "ClientRequest.json#/oneOf/61",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/section/move",
+      "schema_ref": "ClientRequest.json#/oneOf/33",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/settings/update",
+      "schema_ref": "ClientRequest.json#/oneOf/34",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/shellCommand",
+      "schema_ref": "ClientRequest.json#/oneOf/42",
+      "allowed": false,
+      "reason_code": "shell_denied"
+    },
+    {
+      "method": "thread/start",
+      "schema_ref": "ClientRequest.json#/oneOf/7",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "thread/timeline/list",
+      "schema_ref": "ClientRequest.json#/oneOf/112",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/turns/list",
+      "schema_ref": "ClientRequest.json#/oneOf/65",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/unarchive",
+      "schema_ref": "ClientRequest.json#/oneOf/40",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/unsubscribe",
+      "schema_ref": "ClientRequest.json#/oneOf/14",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "threadSection/create",
+      "schema_ref": "ClientRequest.json#/oneOf/57",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "threadSection/delete",
+      "schema_ref": "ClientRequest.json#/oneOf/59",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "threadSection/list",
+      "schema_ref": "ClientRequest.json#/oneOf/56",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "threadSection/update",
+      "schema_ref": "ClientRequest.json#/oneOf/58",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "turn/interrupt",
+      "schema_ref": "ClientRequest.json#/oneOf/106",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "turn/settings/update",
+      "schema_ref": "ClientRequest.json#/oneOf/104",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "turn/start",
+      "schema_ref": "ClientRequest.json#/oneOf/103",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "turn/steer",
+      "schema_ref": "ClientRequest.json#/oneOf/105",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "userVerification/cancel",
+      "schema_ref": "ClientRequest.json#/oneOf/6",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "userVerification/delete",
+      "schema_ref": "ClientRequest.json#/oneOf/4",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "userVerification/enroll",
+      "schema_ref": "ClientRequest.json#/oneOf/3",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "userVerification/status",
+      "schema_ref": "ClientRequest.json#/oneOf/2",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "userVerification/verify",
+      "schema_ref": "ClientRequest.json#/oneOf/5",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "windowsSandbox/readiness",
+      "schema_ref": "ClientRequest.json#/oneOf/145",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "windowsSandbox/setupStart",
+      "schema_ref": "ClientRequest.json#/oneOf/144",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    }
+  ],
+  "client_notifications": [
+    {
+      "method": "initialized",
+      "schema_ref": "ClientNotification.json#/oneOf/0",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    }
+  ],
+  "server_requests": [
+    {
+      "method": "account/chatgptAuthTokens/refresh",
+      "schema_ref": "ServerRequest.json#/oneOf/6",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "method": "applyPatchApproval",
+      "schema_ref": "ServerRequest.json#/oneOf/9",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "method": "attestation/generate",
+      "schema_ref": "ServerRequest.json#/oneOf/7",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "method": "currentTime/read",
+      "schema_ref": "ServerRequest.json#/oneOf/8",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "method": "execCommandApproval",
+      "schema_ref": "ServerRequest.json#/oneOf/10",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "method": "item/commandExecution/requestApproval",
+      "schema_ref": "ServerRequest.json#/oneOf/0",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "method": "item/fileChange/requestApproval",
+      "schema_ref": "ServerRequest.json#/oneOf/1",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "method": "item/permissions/requestApproval",
+      "schema_ref": "ServerRequest.json#/oneOf/4",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "method": "item/tool/call",
+      "schema_ref": "ServerRequest.json#/oneOf/5",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "item/tool/requestUserInput",
+      "schema_ref": "ServerRequest.json#/oneOf/2",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "method": "mcpServer/elicitation/request",
+      "schema_ref": "ServerRequest.json#/oneOf/3",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    }
+  ],
+  "server_notifications": [
+    {
+      "method": "account/gatewayOAuth/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/49",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/login/completed",
+      "schema_ref": "ServerNotification.json#/oneOf/85",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "account/rateLimits/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/50",
+      "allowed": true,
+      "reason_code": "ignored_account_rate_limits"
+    },
+    {
+      "method": "account/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/48",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "app/list/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/51",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "autoApprovalReview/strictReviewRequired",
+      "schema_ref": "ServerNotification.json#/oneOf/32",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "command/exec/outputDelta",
+      "schema_ref": "ServerNotification.json#/oneOf/36",
+      "allowed": false,
+      "reason_code": "shell_denied"
+    },
+    {
+      "method": "configWarning",
+      "schema_ref": "ServerNotification.json#/oneOf/69",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "deprecationNotice",
+      "schema_ref": "ServerNotification.json#/oneOf/68",
+      "allowed": true,
+      "reason_code": "ignored_deprecation_notice"
+    },
+    {
+      "method": "error",
+      "schema_ref": "ServerNotification.json#/oneOf/0",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "externalAgentConfig/import/completed",
+      "schema_ref": "ServerNotification.json#/oneOf/54",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "externalAgentConfig/import/progress",
+      "schema_ref": "ServerNotification.json#/oneOf/53",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fs/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/55",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fuzzyFileSearch/sessionCompleted",
+      "schema_ref": "ServerNotification.json#/oneOf/71",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "fuzzyFileSearch/sessionUpdated",
+      "schema_ref": "ServerNotification.json#/oneOf/70",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "guardianWarning",
+      "schema_ref": "ServerNotification.json#/oneOf/67",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "hook/completed",
+      "schema_ref": "ServerNotification.json#/oneOf/26",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "hook/started",
+      "schema_ref": "ServerNotification.json#/oneOf/24",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "item/agentMessage/delta",
+      "schema_ref": "ServerNotification.json#/oneOf/34",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "item/autoApprovalReview/completed",
+      "schema_ref": "ServerNotification.json#/oneOf/31",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "item/autoApprovalReview/started",
+      "schema_ref": "ServerNotification.json#/oneOf/30",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "item/commandExecution/outputDelta",
+      "schema_ref": "ServerNotification.json#/oneOf/39",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "item/commandExecution/terminalInteraction",
+      "schema_ref": "ServerNotification.json#/oneOf/40",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "item/completed",
+      "schema_ref": "ServerNotification.json#/oneOf/33",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "item/fileChange/outputDelta",
+      "schema_ref": "ServerNotification.json#/oneOf/41",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "item/fileChange/patchUpdated",
+      "schema_ref": "ServerNotification.json#/oneOf/42",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "item/mcpToolCall/progress",
+      "schema_ref": "ServerNotification.json#/oneOf/44",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "item/plan/delta",
+      "schema_ref": "ServerNotification.json#/oneOf/35",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "item/reasoning/summaryPartAdded",
+      "schema_ref": "ServerNotification.json#/oneOf/57",
+      "allowed": true,
+      "reason_code": "ignored_reasoning_summary_part_added"
+    },
+    {
+      "method": "item/reasoning/summaryTextDelta",
+      "schema_ref": "ServerNotification.json#/oneOf/56",
+      "allowed": true,
+      "reason_code": "ignored_reasoning_summary_text_delta"
+    },
+    {
+      "method": "item/reasoning/textDelta",
+      "schema_ref": "ServerNotification.json#/oneOf/58",
+      "allowed": true,
+      "reason_code": "ignored_reasoning_text_delta"
+    },
+    {
+      "method": "item/started",
+      "schema_ref": "ServerNotification.json#/oneOf/29",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "mcpServer/event/stream/notification",
+      "schema_ref": "ServerNotification.json#/oneOf/47",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "mcpServer/oauthLogin/completed",
+      "schema_ref": "ServerNotification.json#/oneOf/45",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "mcpServer/startupStatus/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/46",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "model/rerouted",
+      "schema_ref": "ServerNotification.json#/oneOf/60",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "model/safetyBuffering/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/65",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "model/verification",
+      "schema_ref": "ServerNotification.json#/oneOf/61",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "modelProvider/authRecoveryCompleted",
+      "schema_ref": "ServerNotification.json#/oneOf/63",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "modelProvider/authRecoveryStarted",
+      "schema_ref": "ServerNotification.json#/oneOf/62",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "process/exited",
+      "schema_ref": "ServerNotification.json#/oneOf/38",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "process/outputDelta",
+      "schema_ref": "ServerNotification.json#/oneOf/37",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "project/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/17",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "remoteControl/status/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/52",
+      "allowed": true,
+      "reason_code": "ignored_remote_control_status"
+    },
+    {
+      "method": "serverRequest/resolved",
+      "schema_ref": "ServerNotification.json#/oneOf/43",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "skills/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/9",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/archived",
+      "schema_ref": "ServerNotification.json#/oneOf/4",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/attachment/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/12",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/closed",
+      "schema_ref": "ServerNotification.json#/oneOf/7",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/compacted",
+      "schema_ref": "ServerNotification.json#/oneOf/59",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/deleted",
+      "schema_ref": "ServerNotification.json#/oneOf/5",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/environment/connected",
+      "schema_ref": "ServerNotification.json#/oneOf/19",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/environment/disconnected",
+      "schema_ref": "ServerNotification.json#/oneOf/20",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/goal/cleared",
+      "schema_ref": "ServerNotification.json#/oneOf/15",
+      "allowed": true,
+      "reason_code": "ignored_thread_goal_cleared"
+    },
+    {
+      "method": "thread/goal/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/13",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/name/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/10",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/prediction/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/14",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/project/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/18",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/queue/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/16",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/readState/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/3",
+      "allowed": true,
+      "reason_code": "ignored_thread_read_state_changed"
+    },
+    {
+      "method": "thread/realtime/closed",
+      "schema_ref": "ServerNotification.json#/oneOf/82",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/error",
+      "schema_ref": "ServerNotification.json#/oneOf/81",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/item/completed",
+      "schema_ref": "ServerNotification.json#/oneOf/76",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/item/started",
+      "schema_ref": "ServerNotification.json#/oneOf/74",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/item/transcript/delta",
+      "schema_ref": "ServerNotification.json#/oneOf/75",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/itemAdded",
+      "schema_ref": "ServerNotification.json#/oneOf/73",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/outputAudio/delta",
+      "schema_ref": "ServerNotification.json#/oneOf/79",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/sdp",
+      "schema_ref": "ServerNotification.json#/oneOf/80",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/started",
+      "schema_ref": "ServerNotification.json#/oneOf/72",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/transcript/delta",
+      "schema_ref": "ServerNotification.json#/oneOf/77",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/realtime/transcript/done",
+      "schema_ref": "ServerNotification.json#/oneOf/78",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/reverted",
+      "schema_ref": "ServerNotification.json#/oneOf/8",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/section/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/11",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "thread/settings/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/21",
+      "allowed": true,
+      "reason_code": "ignored_thread_settings_updated"
+    },
+    {
+      "method": "thread/started",
+      "schema_ref": "ServerNotification.json#/oneOf/1",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "thread/status/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/2",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "thread/tokenUsage/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/22",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "thread/unarchived",
+      "schema_ref": "ServerNotification.json#/oneOf/6",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "turn/completed",
+      "schema_ref": "ServerNotification.json#/oneOf/25",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "turn/diff/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/27",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "turn/moderationMetadata",
+      "schema_ref": "ServerNotification.json#/oneOf/64",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "turn/plan/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/28",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "turn/started",
+      "schema_ref": "ServerNotification.json#/oneOf/23",
+      "allowed": true,
+      "reason_code": "p0_allowed"
+    },
+    {
+      "method": "warning",
+      "schema_ref": "ServerNotification.json#/oneOf/66",
+      "allowed": true,
+      "reason_code": "ignored_warning"
+    },
+    {
+      "method": "windows/worldWritableWarning",
+      "schema_ref": "ServerNotification.json#/oneOf/83",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "method": "windowsSandbox/setupCompleted",
+      "schema_ref": "ServerNotification.json#/oneOf/84",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    }
+  ],
+  "denied_methods": [
+    {
+      "direction": "client_requests",
+      "method": "account/bedrock/checkGovCloudRequirements",
+      "schema_ref": "ClientRequest.json#/oneOf/150",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/bedrock/discover",
+      "schema_ref": "ClientRequest.json#/oneOf/147",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/bedrock/setup",
+      "schema_ref": "ClientRequest.json#/oneOf/148",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/gatewayOAuth/cancel",
+      "schema_ref": "ClientRequest.json#/oneOf/118",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/gatewayOAuth/login",
+      "schema_ref": "ClientRequest.json#/oneOf/117",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/gatewayOAuth/read",
+      "schema_ref": "ClientRequest.json#/oneOf/116",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/gcp/setup",
+      "schema_ref": "ClientRequest.json#/oneOf/149",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/login/cancel",
+      "schema_ref": "ClientRequest.json#/oneOf/151",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/login/start",
+      "schema_ref": "ClientRequest.json#/oneOf/146",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/logout",
+      "schema_ref": "ClientRequest.json#/oneOf/154",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/rateLimitResetCredit/consume",
+      "schema_ref": "ClientRequest.json#/oneOf/157",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/rateLimits/read",
+      "schema_ref": "ClientRequest.json#/oneOf/156",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/read",
+      "schema_ref": "ClientRequest.json#/oneOf/179",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/securitySetup/read",
+      "schema_ref": "ClientRequest.json#/oneOf/155",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/sendAddCreditsNudgeEmail",
+      "schema_ref": "ClientRequest.json#/oneOf/160",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/usage/read",
+      "schema_ref": "ClientRequest.json#/oneOf/158",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "account/workspaceMessages/read",
+      "schema_ref": "ClientRequest.json#/oneOf/159",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "accountSession/list",
+      "schema_ref": "ClientRequest.json#/oneOf/152",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "accountSession/switch",
+      "schema_ref": "ClientRequest.json#/oneOf/153",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "app/installed",
+      "schema_ref": "ClientRequest.json#/oneOf/90",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "app/list",
+      "schema_ref": "ClientRequest.json#/oneOf/89",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "app/read",
+      "schema_ref": "ClientRequest.json#/oneOf/88",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "collaborationMode/list",
+      "schema_ref": "ClientRequest.json#/oneOf/132",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "command/exec",
+      "schema_ref": "ClientRequest.json#/oneOf/163",
+      "allowed": false,
+      "reason_code": "shell_denied"
+    },
+    {
+      "direction": "client_requests",
+      "method": "command/exec/resize",
+      "schema_ref": "ClientRequest.json#/oneOf/166",
+      "allowed": false,
+      "reason_code": "shell_denied"
+    },
+    {
+      "direction": "client_requests",
+      "method": "command/exec/terminate",
+      "schema_ref": "ClientRequest.json#/oneOf/165",
+      "allowed": false,
+      "reason_code": "shell_denied"
+    },
+    {
+      "direction": "client_requests",
+      "method": "command/exec/write",
+      "schema_ref": "ClientRequest.json#/oneOf/164",
+      "allowed": false,
+      "reason_code": "shell_denied"
+    },
+    {
+      "direction": "client_requests",
+      "method": "config/batchWrite",
+      "schema_ref": "ClientRequest.json#/oneOf/177",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "config/mcpServer/reload",
+      "schema_ref": "ClientRequest.json#/oneOf/138",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "config/value/write",
+      "schema_ref": "ClientRequest.json#/oneOf/176",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "configRequirements/read",
+      "schema_ref": "ClientRequest.json#/oneOf/178",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "environment/add",
+      "schema_ref": "ClientRequest.json#/oneOf/134",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "environment/info",
+      "schema_ref": "ClientRequest.json#/oneOf/135",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "environment/status",
+      "schema_ref": "ClientRequest.json#/oneOf/136",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "experimentalFeature/enablement/set",
+      "schema_ref": "ClientRequest.json#/oneOf/124",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "experimentalFeature/list",
+      "schema_ref": "ClientRequest.json#/oneOf/122",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "externalAgentConfig/detect",
+      "schema_ref": "ClientRequest.json#/oneOf/172",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "externalAgentConfig/import",
+      "schema_ref": "ClientRequest.json#/oneOf/173",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "externalAgentConfig/import/readHistories",
+      "schema_ref": "ClientRequest.json#/oneOf/175",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "externalAgentConfig/import/recordHistory",
+      "schema_ref": "ClientRequest.json#/oneOf/174",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "feedback/save",
+      "schema_ref": "ClientRequest.json#/oneOf/162",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "feedback/upload",
+      "schema_ref": "ClientRequest.json#/oneOf/161",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "fs/copy",
+      "schema_ref": "ClientRequest.json#/oneOf/97",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "fs/createDirectory",
+      "schema_ref": "ClientRequest.json#/oneOf/93",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "fs/getMetadata",
+      "schema_ref": "ClientRequest.json#/oneOf/94",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "fs/readDirectory",
+      "schema_ref": "ClientRequest.json#/oneOf/95",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "fs/readFile",
+      "schema_ref": "ClientRequest.json#/oneOf/91",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "fs/remove",
+      "schema_ref": "ClientRequest.json#/oneOf/96",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "fs/unwatch",
+      "schema_ref": "ClientRequest.json#/oneOf/99",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "fs/watch",
+      "schema_ref": "ClientRequest.json#/oneOf/98",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "fs/writeFile",
+      "schema_ref": "ClientRequest.json#/oneOf/92",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "fuzzyFileSearch",
+      "schema_ref": "ClientRequest.json#/oneOf/180",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "fuzzyFileSearch/sessionStart",
+      "schema_ref": "ClientRequest.json#/oneOf/181",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "fuzzyFileSearch/sessionStop",
+      "schema_ref": "ClientRequest.json#/oneOf/183",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "fuzzyFileSearch/sessionUpdate",
+      "schema_ref": "ClientRequest.json#/oneOf/182",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "hooks/list",
+      "schema_ref": "ClientRequest.json#/oneOf/73",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "marketplace/add",
+      "schema_ref": "ClientRequest.json#/oneOf/74",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "marketplace/remove",
+      "schema_ref": "ClientRequest.json#/oneOf/75",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "marketplace/upgrade",
+      "schema_ref": "ClientRequest.json#/oneOf/76",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "mcpServer/event/stream/start",
+      "schema_ref": "ClientRequest.json#/oneOf/141",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "mcpServer/event/stream/stop",
+      "schema_ref": "ClientRequest.json#/oneOf/142",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "mcpServer/oauth/login",
+      "schema_ref": "ClientRequest.json#/oneOf/137",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "mcpServer/resource/read",
+      "schema_ref": "ClientRequest.json#/oneOf/140",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "mcpServer/tool/call",
+      "schema_ref": "ClientRequest.json#/oneOf/143",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "mcpServerStatus/list",
+      "schema_ref": "ClientRequest.json#/oneOf/139",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "memory/reset",
+      "schema_ref": "ClientRequest.json#/oneOf/38",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "memory/status",
+      "schema_ref": "ClientRequest.json#/oneOf/37",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "mock/experimentalMethod",
+      "schema_ref": "ClientRequest.json#/oneOf/133",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "model/list",
+      "schema_ref": "ClientRequest.json#/oneOf/115",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "modelProvider/capabilities/read",
+      "schema_ref": "ClientRequest.json#/oneOf/121",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "modelProvider/config/write",
+      "schema_ref": "ClientRequest.json#/oneOf/120",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "permissionProfile/list",
+      "schema_ref": "ClientRequest.json#/oneOf/123",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "plugin/install",
+      "schema_ref": "ClientRequest.json#/oneOf/101",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "plugin/installed",
+      "schema_ref": "ClientRequest.json#/oneOf/79",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "plugin/list",
+      "schema_ref": "ClientRequest.json#/oneOf/77",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "plugin/read",
+      "schema_ref": "ClientRequest.json#/oneOf/81",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "plugin/reconcile",
+      "schema_ref": "ClientRequest.json#/oneOf/80",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "plugin/search",
+      "schema_ref": "ClientRequest.json#/oneOf/78",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "plugin/share/checkout",
+      "schema_ref": "ClientRequest.json#/oneOf/86",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "plugin/share/delete",
+      "schema_ref": "ClientRequest.json#/oneOf/87",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "plugin/share/list",
+      "schema_ref": "ClientRequest.json#/oneOf/85",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "plugin/share/save",
+      "schema_ref": "ClientRequest.json#/oneOf/83",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "plugin/share/updateTargets",
+      "schema_ref": "ClientRequest.json#/oneOf/84",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "plugin/skill/read",
+      "schema_ref": "ClientRequest.json#/oneOf/82",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "plugin/uninstall",
+      "schema_ref": "ClientRequest.json#/oneOf/102",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "process/kill",
+      "schema_ref": "ClientRequest.json#/oneOf/169",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "process/resizePty",
+      "schema_ref": "ClientRequest.json#/oneOf/170",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "process/spawn",
+      "schema_ref": "ClientRequest.json#/oneOf/167",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "process/writeStdin",
+      "schema_ref": "ClientRequest.json#/oneOf/168",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "project/create",
+      "schema_ref": "ClientRequest.json#/oneOf/51",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "project/delete",
+      "schema_ref": "ClientRequest.json#/oneOf/55",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "project/import",
+      "schema_ref": "ClientRequest.json#/oneOf/52",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "project/list",
+      "schema_ref": "ClientRequest.json#/oneOf/49",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "project/move",
+      "schema_ref": "ClientRequest.json#/oneOf/54",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "project/read",
+      "schema_ref": "ClientRequest.json#/oneOf/50",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "project/update",
+      "schema_ref": "ClientRequest.json#/oneOf/53",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "remoteControl/client/list",
+      "schema_ref": "ClientRequest.json#/oneOf/130",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "remoteControl/client/revoke",
+      "schema_ref": "ClientRequest.json#/oneOf/131",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "remoteControl/disable",
+      "schema_ref": "ClientRequest.json#/oneOf/126",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "remoteControl/enable",
+      "schema_ref": "ClientRequest.json#/oneOf/125",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "remoteControl/pairing/start",
+      "schema_ref": "ClientRequest.json#/oneOf/128",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "remoteControl/pairing/status",
+      "schema_ref": "ClientRequest.json#/oneOf/129",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "remoteControl/status/read",
+      "schema_ref": "ClientRequest.json#/oneOf/127",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "review/start",
+      "schema_ref": "ClientRequest.json#/oneOf/114",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "rollout/compress",
+      "schema_ref": "ClientRequest.json#/oneOf/39",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "server/diagnostics",
+      "schema_ref": "ClientRequest.json#/oneOf/1",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "skills/config/write",
+      "schema_ref": "ClientRequest.json#/oneOf/100",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "skills/extraRoots/set",
+      "schema_ref": "ClientRequest.json#/oneOf/72",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "skills/list",
+      "schema_ref": "ClientRequest.json#/oneOf/71",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/approveGuardianDeniedAction",
+      "schema_ref": "ClientRequest.json#/oneOf/43",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/archive",
+      "schema_ref": "ClientRequest.json#/oneOf/12",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/attachment/add",
+      "schema_ref": "ClientRequest.json#/oneOf/29",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/attachment/list",
+      "schema_ref": "ClientRequest.json#/oneOf/30",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/attachment/remove",
+      "schema_ref": "ClientRequest.json#/oneOf/32",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/attachmentOwner/list",
+      "schema_ref": "ClientRequest.json#/oneOf/31",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/backgroundTerminals/clean",
+      "schema_ref": "ClientRequest.json#/oneOf/44",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/backgroundTerminals/list",
+      "schema_ref": "ClientRequest.json#/oneOf/45",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/backgroundTerminals/terminate",
+      "schema_ref": "ClientRequest.json#/oneOf/46",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/decrement_elicitation",
+      "schema_ref": "ClientRequest.json#/oneOf/16",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/delete",
+      "schema_ref": "ClientRequest.json#/oneOf/13",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/fork",
+      "schema_ref": "ClientRequest.json#/oneOf/9",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/goal/clear",
+      "schema_ref": "ClientRequest.json#/oneOf/21",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/goal/get",
+      "schema_ref": "ClientRequest.json#/oneOf/20",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/goal/set",
+      "schema_ref": "ClientRequest.json#/oneOf/19",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/guardianReview",
+      "schema_ref": "ClientRequest.json#/oneOf/68",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/increment_elicitation",
+      "schema_ref": "ClientRequest.json#/oneOf/15",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/inject_items",
+      "schema_ref": "ClientRequest.json#/oneOf/69",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/items/list",
+      "schema_ref": "ClientRequest.json#/oneOf/66",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/items/read",
+      "schema_ref": "ClientRequest.json#/oneOf/67",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/list",
+      "schema_ref": "ClientRequest.json#/oneOf/48",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/loaded/list",
+      "schema_ref": "ClientRequest.json#/oneOf/62",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/memoryMode/set",
+      "schema_ref": "ClientRequest.json#/oneOf/35",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/metadata/update",
+      "schema_ref": "ClientRequest.json#/oneOf/28",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/name/set",
+      "schema_ref": "ClientRequest.json#/oneOf/17",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/prediction/request",
+      "schema_ref": "ClientRequest.json#/oneOf/18",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/prepareApprovedPlan",
+      "schema_ref": "ClientRequest.json#/oneOf/70",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/queue/add",
+      "schema_ref": "ClientRequest.json#/oneOf/22",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/queue/delete",
+      "schema_ref": "ClientRequest.json#/oneOf/25",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/queue/list",
+      "schema_ref": "ClientRequest.json#/oneOf/23",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/queue/reorder",
+      "schema_ref": "ClientRequest.json#/oneOf/26",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/queue/start",
+      "schema_ref": "ClientRequest.json#/oneOf/27",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/queue/update",
+      "schema_ref": "ClientRequest.json#/oneOf/24",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/read",
+      "schema_ref": "ClientRequest.json#/oneOf/63",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/readState/update",
+      "schema_ref": "ClientRequest.json#/oneOf/64",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/realtime/appendAudio",
+      "schema_ref": "ClientRequest.json#/oneOf/108",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/realtime/appendSpeech",
+      "schema_ref": "ClientRequest.json#/oneOf/110",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/realtime/appendText",
+      "schema_ref": "ClientRequest.json#/oneOf/109",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/realtime/listVoices",
+      "schema_ref": "ClientRequest.json#/oneOf/113",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/realtime/start",
+      "schema_ref": "ClientRequest.json#/oneOf/107",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/realtime/stop",
+      "schema_ref": "ClientRequest.json#/oneOf/111",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/revert",
+      "schema_ref": "ClientRequest.json#/oneOf/47",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/sample",
+      "schema_ref": "ClientRequest.json#/oneOf/10",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/sample/cancel",
+      "schema_ref": "ClientRequest.json#/oneOf/11",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/search",
+      "schema_ref": "ClientRequest.json#/oneOf/60",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/searchOccurrences",
+      "schema_ref": "ClientRequest.json#/oneOf/61",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/section/move",
+      "schema_ref": "ClientRequest.json#/oneOf/33",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/settings/update",
+      "schema_ref": "ClientRequest.json#/oneOf/34",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/shellCommand",
+      "schema_ref": "ClientRequest.json#/oneOf/42",
+      "allowed": false,
+      "reason_code": "shell_denied"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/timeline/list",
+      "schema_ref": "ClientRequest.json#/oneOf/112",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/turns/list",
+      "schema_ref": "ClientRequest.json#/oneOf/65",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/unarchive",
+      "schema_ref": "ClientRequest.json#/oneOf/40",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "thread/unsubscribe",
+      "schema_ref": "ClientRequest.json#/oneOf/14",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "threadSection/create",
+      "schema_ref": "ClientRequest.json#/oneOf/57",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "threadSection/delete",
+      "schema_ref": "ClientRequest.json#/oneOf/59",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "threadSection/list",
+      "schema_ref": "ClientRequest.json#/oneOf/56",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "threadSection/update",
+      "schema_ref": "ClientRequest.json#/oneOf/58",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "turn/settings/update",
+      "schema_ref": "ClientRequest.json#/oneOf/104",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "turn/steer",
+      "schema_ref": "ClientRequest.json#/oneOf/105",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "userVerification/cancel",
+      "schema_ref": "ClientRequest.json#/oneOf/6",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "userVerification/delete",
+      "schema_ref": "ClientRequest.json#/oneOf/4",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "userVerification/enroll",
+      "schema_ref": "ClientRequest.json#/oneOf/3",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "userVerification/status",
+      "schema_ref": "ClientRequest.json#/oneOf/2",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "userVerification/verify",
+      "schema_ref": "ClientRequest.json#/oneOf/5",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "windowsSandbox/readiness",
+      "schema_ref": "ClientRequest.json#/oneOf/145",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "client_requests",
+      "method": "windowsSandbox/setupStart",
+      "schema_ref": "ClientRequest.json#/oneOf/144",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_requests",
+      "method": "account/chatgptAuthTokens/refresh",
+      "schema_ref": "ServerRequest.json#/oneOf/6",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "direction": "server_requests",
+      "method": "applyPatchApproval",
+      "schema_ref": "ServerRequest.json#/oneOf/9",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "direction": "server_requests",
+      "method": "attestation/generate",
+      "schema_ref": "ServerRequest.json#/oneOf/7",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "direction": "server_requests",
+      "method": "currentTime/read",
+      "schema_ref": "ServerRequest.json#/oneOf/8",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "direction": "server_requests",
+      "method": "execCommandApproval",
+      "schema_ref": "ServerRequest.json#/oneOf/10",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "direction": "server_requests",
+      "method": "item/commandExecution/requestApproval",
+      "schema_ref": "ServerRequest.json#/oneOf/0",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "direction": "server_requests",
+      "method": "item/fileChange/requestApproval",
+      "schema_ref": "ServerRequest.json#/oneOf/1",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "direction": "server_requests",
+      "method": "item/permissions/requestApproval",
+      "schema_ref": "ServerRequest.json#/oneOf/4",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "direction": "server_requests",
+      "method": "item/tool/requestUserInput",
+      "schema_ref": "ServerRequest.json#/oneOf/2",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "direction": "server_requests",
+      "method": "mcpServer/elicitation/request",
+      "schema_ref": "ServerRequest.json#/oneOf/3",
+      "allowed": false,
+      "reason_code": "unknown_server_request"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "account/gatewayOAuth/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/49",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "account/login/completed",
+      "schema_ref": "ServerNotification.json#/oneOf/85",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "account/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/48",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "app/list/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/51",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "autoApprovalReview/strictReviewRequired",
+      "schema_ref": "ServerNotification.json#/oneOf/32",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "command/exec/outputDelta",
+      "schema_ref": "ServerNotification.json#/oneOf/36",
+      "allowed": false,
+      "reason_code": "shell_denied"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "configWarning",
+      "schema_ref": "ServerNotification.json#/oneOf/69",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "externalAgentConfig/import/completed",
+      "schema_ref": "ServerNotification.json#/oneOf/54",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "externalAgentConfig/import/progress",
+      "schema_ref": "ServerNotification.json#/oneOf/53",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "fs/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/55",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "fuzzyFileSearch/sessionCompleted",
+      "schema_ref": "ServerNotification.json#/oneOf/71",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "fuzzyFileSearch/sessionUpdated",
+      "schema_ref": "ServerNotification.json#/oneOf/70",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "guardianWarning",
+      "schema_ref": "ServerNotification.json#/oneOf/67",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "hook/completed",
+      "schema_ref": "ServerNotification.json#/oneOf/26",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "hook/started",
+      "schema_ref": "ServerNotification.json#/oneOf/24",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "item/autoApprovalReview/completed",
+      "schema_ref": "ServerNotification.json#/oneOf/31",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "item/autoApprovalReview/started",
+      "schema_ref": "ServerNotification.json#/oneOf/30",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "item/commandExecution/outputDelta",
+      "schema_ref": "ServerNotification.json#/oneOf/39",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "item/commandExecution/terminalInteraction",
+      "schema_ref": "ServerNotification.json#/oneOf/40",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "item/fileChange/outputDelta",
+      "schema_ref": "ServerNotification.json#/oneOf/41",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "item/fileChange/patchUpdated",
+      "schema_ref": "ServerNotification.json#/oneOf/42",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "item/mcpToolCall/progress",
+      "schema_ref": "ServerNotification.json#/oneOf/44",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "item/plan/delta",
+      "schema_ref": "ServerNotification.json#/oneOf/35",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "mcpServer/event/stream/notification",
+      "schema_ref": "ServerNotification.json#/oneOf/47",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "mcpServer/oauthLogin/completed",
+      "schema_ref": "ServerNotification.json#/oneOf/45",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "mcpServer/startupStatus/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/46",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "model/rerouted",
+      "schema_ref": "ServerNotification.json#/oneOf/60",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "model/safetyBuffering/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/65",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "model/verification",
+      "schema_ref": "ServerNotification.json#/oneOf/61",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "modelProvider/authRecoveryCompleted",
+      "schema_ref": "ServerNotification.json#/oneOf/63",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "modelProvider/authRecoveryStarted",
+      "schema_ref": "ServerNotification.json#/oneOf/62",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "process/exited",
+      "schema_ref": "ServerNotification.json#/oneOf/38",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "process/outputDelta",
+      "schema_ref": "ServerNotification.json#/oneOf/37",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "project/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/17",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "serverRequest/resolved",
+      "schema_ref": "ServerNotification.json#/oneOf/43",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "skills/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/9",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/archived",
+      "schema_ref": "ServerNotification.json#/oneOf/4",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/attachment/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/12",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/closed",
+      "schema_ref": "ServerNotification.json#/oneOf/7",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/compacted",
+      "schema_ref": "ServerNotification.json#/oneOf/59",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/deleted",
+      "schema_ref": "ServerNotification.json#/oneOf/5",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/environment/connected",
+      "schema_ref": "ServerNotification.json#/oneOf/19",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/environment/disconnected",
+      "schema_ref": "ServerNotification.json#/oneOf/20",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/goal/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/13",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/name/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/10",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/prediction/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/14",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/project/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/18",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/queue/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/16",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/realtime/closed",
+      "schema_ref": "ServerNotification.json#/oneOf/82",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/realtime/error",
+      "schema_ref": "ServerNotification.json#/oneOf/81",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/realtime/item/completed",
+      "schema_ref": "ServerNotification.json#/oneOf/76",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/realtime/item/started",
+      "schema_ref": "ServerNotification.json#/oneOf/74",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/realtime/item/transcript/delta",
+      "schema_ref": "ServerNotification.json#/oneOf/75",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/realtime/itemAdded",
+      "schema_ref": "ServerNotification.json#/oneOf/73",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/realtime/outputAudio/delta",
+      "schema_ref": "ServerNotification.json#/oneOf/79",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/realtime/sdp",
+      "schema_ref": "ServerNotification.json#/oneOf/80",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/realtime/started",
+      "schema_ref": "ServerNotification.json#/oneOf/72",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/realtime/transcript/delta",
+      "schema_ref": "ServerNotification.json#/oneOf/77",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/realtime/transcript/done",
+      "schema_ref": "ServerNotification.json#/oneOf/78",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/reverted",
+      "schema_ref": "ServerNotification.json#/oneOf/8",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/section/changed",
+      "schema_ref": "ServerNotification.json#/oneOf/11",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "thread/unarchived",
+      "schema_ref": "ServerNotification.json#/oneOf/6",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "turn/diff/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/27",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "turn/moderationMetadata",
+      "schema_ref": "ServerNotification.json#/oneOf/64",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "turn/plan/updated",
+      "schema_ref": "ServerNotification.json#/oneOf/28",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "windows/worldWritableWarning",
+      "schema_ref": "ServerNotification.json#/oneOf/83",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    },
+    {
+      "direction": "server_notifications",
+      "method": "windowsSandbox/setupCompleted",
+      "schema_ref": "ServerNotification.json#/oneOf/84",
+      "allowed": false,
+      "reason_code": "method_not_allowlisted"
+    }
+  ]
+}

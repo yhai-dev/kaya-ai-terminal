@@ -1,0 +1,10 @@
+{
+  "schema": "2.0",
+  "header": { "event_type": "card.action.trigger" },
+  "event": {
+    "operator": { "open_id": "ou_test_operator" },
+    "token": "ct_test_callback_token",
+    "action": { "value": { "t": "tw", "d": "allow" } },
+    "context": { "open_message_id": "om_test_card", "open_chat_id": "oc_test_chat" }
+  }
+}

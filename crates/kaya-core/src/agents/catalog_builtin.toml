@@ -1,0 +1,501 @@
+[[agents]]
+id = "claude-code"
+display_name = "Claude Code"
+homepage = "https://docs.anthropic.com/en/docs/claude-code"
+collaborative = true
+interaction_patterns = [
+  'Do you want to proceed\?',
+  "Yes, and don't ask again",
+  # 2026-09-19(2.1.278 官方包二进制字符串实证;本机未装 claude,帧按
+  # 既有审批菜单同构重建):计划审批 = `Claude has written up a plan and
+  # is ready to execute. Would you like to proceed?` + 数字选项(❯ 选中
+  # 符,parse_option_line 已收)—— 与已覆盖的 `Do you want to proceed?`
+  # 文案不同,plan 流程此前完全锚不到;AskUserQuestion 问答面板 footer =
+  # `↑/↓ to navigate · Enter to select · ←/→ to switch · Esc to cancel`
+  # (footer 在选项下方,menu_options 定位不到编号序列时前端退化为
+  # 聚焦/忽略按钮,与 opencode 同款降级;且该面板选项未必带编号)。
+  'Would you like to proceed\?',
+  '↑/↓ to navigate · Enter to select',
+]
+# 2026-08-21 实测(claude-code inline TUI,无 ?1049h):空闲画面尾部 = 分隔线
+# 行 + 输入行 `❯ ` + 状态行 `⏵⏵ auto mode …`。取模式无关的输入行锚点:
+# 整行仅 `❯`(用户输入时变 `❯ 内容`,画面 hash 变,不会误判空闲)。
+# (?m) 行锚定:is_match 作用于多行尾部,非 multiline 的 ^/$ 会锚整个字符串。
+idle_patterns = [
+  '(?m)^\s*❯\s*$',
+]
+
+# 运行状态行解析:底部状态行的权限模式指示(捕获 "auto" / "manual" /
+# "plan" / "accept edits" 等原文 —— 与 kaya 侧的 per-agent 枚举同形)。
+# 模型 / thinking / context 默认不上屏,不配(模型由模型库绑定兜底)。
+[agents.status_patterns]
+# 2026-10-30(最终评审 IMPORTANT 7 真机验收,Claude Code v2.1.312 抓帧):
+# 权限行的**字形与文案随模式变化** ——
+#   `⏵⏵ auto mode on (shift+tab to cycle)`   ← auto
+#   `⏸ manual mode on`                          ← manual
+#   `⏵⏵ accept edits on (shift+tab to cycle)`  ← accept edits(**没有 " mode"**)
+#   `⏸ plan mode on (shift+tab to cycle)`       ← plan
+# 旧形态只认 `⏵⏵ … mode` → 切到 manual / plan / accept edits 后状态栏
+# 解析不到 → 运行时配置判「未生效」。新形态:字形 `⏵⏵` 或 `⏸`;
+# ` mode` 后缀可有可无。
+permission = '(?i)[⏵⏵⏸][ \t]+(.+?)(?:[ \t]+mode)?[ \t]+on\b'
+
+[agents.detect]
+command = "claude"
+version_regex = '(\d+\.\d+\.\d+)'
+
+[agents.install]
+methods = [
+  { kind = "script", url = "https://claude.ai/install.sh" },
+  { kind = "brew", formula = "claude-code", cask = true },
+  { kind = "npm", package = "@anthropic-ai/claude-code" },
+]
+
+# 2026-10-19(全量目录 Task 10):`--settings` 指向 kaya 自有的启动隔离
+# 文件(`~/.kaya/agents/claude/settings.json`,boot 兜底保证路径存在且
+# 合法,见 agent_config::ensure_claude_launch_settings)。`--settings`
+# 的优先级高于 user / project / local settings —— 项目级
+# `ANTHROPIC_BASE_URL` 顶不掉 kaya 的网关端点(隔离强度见 spec §7.1)。
+# `$HOME` 由用户 shell 展开(launch 命令经前端 writeToShell 注入 zsh /
+# PowerShell,两者都定义 `$HOME`);引号保留,防 home 目录含空格。
+# 老版本 CLI 不认识 `--settings` 时:kaya 只写 user settings + 记 warn
+# sentinel `agent_launch_settings_unsupported:claude-code`(计划口径,
+# 当前不做版本探测,见 agent_config::claude_write_launch_settings 注释)。
+[agents.launch]
+command = "claude --settings \"$HOME/.kaya/agents/claude/settings.json\""
+resume_command = "claude --settings \"$HOME/.kaya/agents/claude/settings.json\" --continue"
+
+[[agents]]
+id = "kimi-code"
+display_name = "Kimi Code"
+homepage = "https://www.kimi.com/code/docs/kimi-code-cli/guides/getting-started.html"
+collaborative = true
+# 2026-09-19(实测,kimi-code 0.39+):AskUserQuestion 问答面板 —— `? <问题>`
+# 行 + `→ [1] 选项` 编号列表(选中行带 `→`,编号是 `[N]` 形态)+ footer
+# `↑↓ select  1-N / ⏎ choose  ←/→/tab switch  esc cancel`。此前无锚点,问答
+# 期间输入框消失(idle 不命中)、interaction 也不命中,状态一直停在「运行中」。
+# `(?m)^\s*\? ` 锚问题行(同时也是 menu_options 定位的 prompt 行 —— footer
+# 在选项下方,锚不到它编号序列就解析不出来);footer 两条独立锚点互备。
+interaction_patterns = [
+  'Run this command\?',
+  'Approve once',
+  'Approve for this session',
+  '(?m)^\s*\? \S',
+  '↑↓ select',
+  'esc cancel',
+  # 2026-09-19(bundle 字符串实证):workspace trust 弹窗 ` Trust this
+  # folder?`(选项 label "Trust this folder")—— 含项目级 MCP 配置的
+  # 未信任目录启动时阻塞等回答,此前无锚点。
+  'Trust this folder\?',
+]
+idle_patterns = [
+  '│\s*>\s*│',
+]
+# 2026-09-01:后台任务运行中状态栏静态显示 `[N tasks running]`,画面可
+# 长时间静止 —— 输入框常驻导致 idle_patterns 恒命中,必须靠这条否决
+# idle(实测误报:任务还在跑就推「已完成当前任务,画面空闲」)。
+# review 收紧(2026-09-01):`[1-9]\d*` 排除 `[0 tasks running]`(任务
+# 全跑完的瞬间若仍渲染该指示,不否决否则 idle 被永久压住);`(?i)`
+# 防文案大小写变体静默失效(否决项失活时 pattern health 抓不到——
+# busy 期 idle_patterns 仍命中,失配告警不会响)。
+busy_patterns = [
+  '(?i)\[[1-9]\d* tasks? running\]',
+  # 2026-09-23(2.0.2 真实会话 f5006511 屏幕重放实测,50 列):swarm /
+  # goal 模式的前台运行态此前无任何否决项 —— 屏幕静止窗口里唯一周期
+  # 变化是 footer 的 goal 计时器(前 1 分钟每秒翻、之后每分钟翻),
+  # 8s 静止即被 idle_patterns(空输入框常驻)误判「已完成」,~60s 一次
+  # 假 idle 风暴。`[goal ● active …]` 是 footer 槽位(原地重写,无
+  # scrollback 残留),目标活跃期间恒在尾部 15 行内;实测 328/328 个
+  # goal 槽全是 `● active`,收窄到 active 而非裸 `●` —— 若完成态渲染
+  # 成 `[goal ● done]`,裸 `●` 会永久压住 idle(kimi 自身图标惯例:
+  # ✓ 完成 / ● 进行中 / ○ 待办,见同帧 Todo 块)。注:窄终端(<50 列)
+  # 可能把 goal 槽截断,否决随之失效(接受,截断边界记录在案)。
+  # `(?i)` 同块约定:防文案大小写变体静默失效(否决项失活时
+  # pattern health 抓不到 —— busy 期 idle_patterns 仍命中)。
+  '(?i)\[goal[ \t]+●[ \t]+active',
+  # 前台 spinner(2.x 形态 `🌗 Working…  ━━━`,月相 + U+2026)。实测
+  # f5006511 重放两种动词:Working…(21398 次)与 Orchestrating…(733 次,
+  # 同为月相前缀),都否决。月相锚定防 transcript 里的普通行文
+  # 「Working…」误触发否决。spinner 行位于 Todo 块上方,常落在 15 行
+  # 尾部之外 —— 这条只在内容较少、spinner 进入尾部的布局生效(实测
+  # 重放的静止窗口 spinner 不在尾部,主防线是上面的 goal 槽)。Ink
+  # spinner 卸载即清行,空闲帧无残留(重放实证);若未来实测到残留
+  # (参见 codex `◦ Running` 的教训),优先收窄或删除此条,不得让 veto
+  # 永久压住 idle。
+  '(?im)^[ \t]*[🌑🌒🌓🌔🌕🌖🌗🌘][ \t]*(?:Working|Orchestrating)…',
+]
+
+# 运行状态行解析(2026-09-20;证据 = interaction_watch.rs 的实测 fixture
+# KIMI_IDLE_REAL / KIMI_IDLE_TASKS_RUNNING(0.39 时代形态)+
+# KIMI2_IDLE_MANUAL / KIMI2_IDLE_AUTO / KIMI2_IDLE_YOLO / KIMI2_IDLE_PLAN
+#(2026-09-20 本机 kimi-code 2.0.2 实测帧,capture-pty + dump-screen 还原))。
+# 2.x footer 形态(buildSlots,证据 = SEA bundle 字符串):行 1 =
+# `[<模式 badge>  ]<model> thinking[: <level>]  [<N> tasks running]  <cwd>  <tip>`,
+# 槽位间两个空格、行首带一个前导空格;模式 badge 文案是显示名
+# `Never Ask`(auto)/ `Ask When Needed`(yolo)/ `plan`,manual 模式无
+# badge(代码侧在「thinking 命中而 permission 未命中」时补 "manual";
+# 2026-09-23 修正:badge 组后可跟第二编排 badge `swarm`/`tower`、goal
+# 槽后模型段可被窄终端截断为 `K3 thi…`,见下段);
+# 行 2 = 右对齐 `<空格…>context: <pct>% (<used>/<total>)`(明细可缺:
+# `context: <pct>%`)。0.39 旧形态(无前导空格、行首 `context:`、裸
+# `auto` 前缀)同正则兼容。model 正则先剥同一组可选 badge(含可选
+# `[goal …]` 槽)再取行首模型名,且 `thinking` 后必须跟 `: 档位` /
+# 两空格槽分隔(2026-09-23 起另接受截断梯 `thi…`,见下段)——
+# 行首锚定 + 槽位收尾双重限定:代理流式输出里
+# `When thinking about…` 这类自然语言行(在行首、在 footer 上方,
+# leftmost-first 会遮蔽真 footer)和 tip 文案都不误抓(v2.3.5
+# round-2 review MINOR-1:收尾从「或行尾」收紧为「`: 档位` 或两空格 +
+# 非空白」—— 真实 footer 后面恒有槽位 / 右对齐 padding,而
+# `still thinking` / `Keep thinking` 这类行尾收尾的行文此前会误抓
+# 模型名);permission 同理要求 badge 后紧跟「模型名 + thinking」的
+# footer 槽位形态(2026-09-23 起收尾二选一:goal 槽或模型 + 上述收尾,
+# 见下段;v2.3.5 review MINOR-2:旧版只要求同行后续出现
+# `thinking` 子串,`plan to add thinking support…` 这类流式文本行
+# 会误翻权限段);thinking 也锚同一 footer 行形(v2.3.5 review
+# MINOR-1:旧版不锚行首,`…suggest thinking: low effort` 这类行文
+# 会误抓档位)。所有分隔空白一律 `[ \t]` 不跨行(`  <model>\n
+# thinking` 折行帧不被误吞;context 明细组同样排除 `\n`,v2.3.5
+# round-2 review MINOR-5);token 字符集一律 ASCII(v2.3.5 round-2
+# review MINOR-2:Rust `\w` 是 Unicode 感知,`思考 thinking` 会把
+# `思考` 误抓成模型名 —— 真实模型 / 档位名全是 ASCII)。spinner 行
+# `⠋ <model> thinking`(无冒号且 `⠋` 非 ASCII token)不命中,互不
+# 干扰。注意:Rust regex crate 不支持 look-around,同行/收尾约束
+# 一律用顺序消费写,不用 lookahead。
+# 已知的残余误报面(v2.3.5 round-2 review MINOR-3/MINOR-4;MINOR-3 的
+# `plan foo thinking about it` 已被 2026-09-23 的 permission 收尾收紧
+# 收敛,见下段):形状与 footer 完全同构的行文仍会命中 —— `note thinking:
+# high risk` 会误抓 model/thinking(与无 badge 的真实 footer 不可
+# 区分);`<badge> [goal …`(无闭合 `]`)这类行文在 2026-09-23 的 `\]?`
+# 放宽后也会误翻权限段(旧正则要求闭合,是截断帧支持的有意代价)。
+# 接受理由:状态行解析是 best-effort 屏幕正则,误报只影响
+# 侧栏卡片展示段(不进 LLM 上下文、不驱动任何动作),且真实 footer
+# 形态由实测帧测试钉死;interaction_watch.rs 的 round-2 prose 用例
+# 钉住了残余现状,形态再收窄时同步更新。
+# 2026-09-23(2.0.2 真实会话 f5006511 屏幕重放实测,50 列):swarm /
+# goal 运行态 footer 有两处旧正则整行失配 —— ① 双 badge:权限 badge
+# 后还有编排模式 badge(`Never Ask swarm`),旧形态约束只允许一个
+# badge,permission 恒 None;② 窄终端截断:kimi 按终端宽度自行省略
+# footer,goal 槽后的模型段可被截成 `K3 thi…`(模型段完全放不下时
+# 只剩 `…`),旧 `thinking` 收尾恒不命中、model/thinking 全丢。修复:
+# badge 组后加可选第二 badge(`(?:(?:swarm|tower)[ \t]+)?` —— 仅当真
+# 有该 token 时才消费,0.39 时代的单空格形态 `auto K3 thinking` 原样
+# 兼容);model 收尾加 thinking 前缀 + `…` 的截断梯
+# (`t(?:h(?:i(?:n(?:k(?:i(?:n)?)?)?)?)?)?…`,实测截断点只到
+# `thi…`/`thin…`,梯刻意不含完整 `thinking` 词 —— spinner 行
+# `⠋ thinking…`(无模型名)与行文 `Still thinking…` 都不命中);permission
+# 收尾改为「goal 槽(闭合 `]` 可缺,槽被截断也认)」或「模型 +
+# 与 model 同款的收尾(`: 档位` / 两空格槽 / 截断梯)」两选一 ——
+# 旧版 permission 的裸 `thinking\b` 收尾被这一收紧顺带修掉:
+# `plan foo thinking about it` 这类单空格行文不再误翻权限段(旧残余
+# 误报 MINOR-3 由此收敛,test 同步);thinking 档位被截断时信息不在
+# 屏上,留 None。实测帧:interaction_watch.rs 的 KIMI2_WORKING_GOAL /
+# KIMI2_WORKING_SWARM(窄)+ 同构重建的宽终端双 badge 完整形态。
+# 2026-10-01(2.1.1 实测帧 KIMI21_IDLE_AUTO,tab 终端日志原始字节流):
+# 模型名带空格(`K2.8 Preview`,2.0.2 时代是 `K3` 单词)且 cwd 槽后新增
+# 分支槽(`feat/paddle-channel [+186]`)。模型段放宽为「单词 + 至多一个
+# 单空格后缀词」——`K2.8 Preview` 命中,`K3` 旧形态逐字节兼容;词间只
+# 认单空格,两空格仍是槽位边界。刻意不放宽到任意多词:行首 prose
+# `I would suggest thinking: low …` 会被三词前缀误抓成模型(回归测试
+# parse_ui_status_codex_real_idle_frame_with_effort_token 钉住);三词
+# 模型名是未来已知边界,出现时再评。
+# 2026-10-30(最终评审 IMPORTANT 7 真机验收,Kimi Code 2.4.0 抓帧):
+# kaya 托管的模型行显示名是「Provider (model)」—— **带空格的括号**
+# (`DeepSeek-offical (deepseek-flash)` / `Kimi-code-3523 (k3.1-pro)`)。
+# 旧正则的模型 token 只认「单词 / 单词」两段,遇到括号就**整行失配**
+# → 模型 / 思考 / 权限三段全丢(状态栏看着有内容,解析却是空)。
+# 三条正则(permission / model / thinking)的模型段统一放宽一个可选的
+# 括号后缀 `(…)`。
+#
+# 已知接受的残余误抓面(2026-10-01 发版 review C-1):两词行首 prose
+# 如 `We suggest thinking: low` 现在会命中(model="We suggest")——
+# 旧正则只认单词前缀时不命中,这是放宽新增的面;leftmost-first 下
+# footer 上方的流式 prose 会短暂遮蔽真实状态行,prose 滚出尾部后
+# 自愈(Some→Some 覆盖),纯展示面、不碰隐私/授权,接受不修。
+# 2026-11-06(隔离环境 Kimi Code **2.5.0** 真实帧):footer 形态变了 ——
+# 2.5.0 **不再渲染 `thinking:` 档位段**,整行变成
+# `[ <mode badge>  ]<model>  <cwd>  <tip>`(cwd 槽在窄终端下以 `…/` 开头,
+# 路径被截断)。旧正则要求 model 后面必须跟 `thinking: 档位` /
+# `thinking` + 槽 / 截断梯,于是这些 2.5.0 帧**整行失配** → 模型 / 权限
+# 两段全丢(状态栏看着有内容,解析却是空),运行时配置核验因此永远拿不到
+# 生效证据。
+# 修复:给 model / permission 增加第二条收尾 —— **cwd 槽**
+# (模型名 + 两个以上空白 + 绝对/截断路径)。cwd 槽要求两个以上空白是
+# 刻意的:槽分隔是「两个空格」,单空格分隔的行文不会被误抓。
+# 「转录 prose 不得变成证据」由 interaction_watch.rs 的
+# `parse_ui_status_kimi25_transcript_prose_is_not_evidence` 钉住。
+# 2026-11-11(桌面验收真实 run 8ce5410e3a4c,52 列窄终端,**Kimi Code
+# 2.5.3** 原始 PTY 字节流还原):badge 一出现,footer 行就被屏幕边缘截断,
+# 形态是
+#
+# ```text
+#  Ask When Needed  isolated mock (live-a) thinking:…
+# ```
+#
+# —— 截断点落在**档位槽内部**(冒号之后,U+2026 省略号)。旧收尾梯
+# `t…`/`th…`/…/`thinkin…` 刻意**不含完整 `thinking` 词**(免得
+# `Still thinking…` 这类行文误抓),因此 `thinking:…` **整行失配** →
+# model / permission 两段全丢 → 运行时配置的 Permission 核验永远拿不到
+# 生效证据(真机:`/permission` 已提交成功、状态栏确实显示
+# `Ask When Needed`,字段仍判 `agent_runtime_verify_failed`)。
+# 修复:给 model / permission 的收尾增加「档位槽被截断」这一形态
+# (`thinking:` + 省略号)。档位本身仍不在屏上 → `thinking` 段保持
+# None(不猜)。新增的残余误抓面:与 `thinking: <档位>` 同构的行文
+# (`Still thinking:…`)现在也会命中 —— 与既有已接受的残余面同类
+# (状态行解析是 best-effort 屏幕正则;误报只影响侧栏展示段与
+# 运行时核验的收紧方向,不改 fail-closed)。
+# 真实帧回归:interaction_watch.rs 的
+# `parse_ui_status_kimi253_narrow_badge_frame_keeps_model_and_permission`。
+# 2026-11-17(review agent-6):2.6.1 52 列 footer 还可能截成
+# `thinking: …`(冒号 + 空格 + U+2026)。本文件的正则**不**放宽成
+# `:[ \t]*…` —— 审查已证实那会把 `Still thinking: …` 变成 model+manual
+# 假证据。预处理在 `interaction_watch.rs::normalize_kimi_truncated_thinking`:
+# 仅对**精确 badge 行首**(与本文件同款 `^[ \t]*\[?[ \t]*(badge)[ \t]*\]?[ \t]+`)
+# 且省略号是该行最后一个非空白内容时,把 `thinking:<空白>…` 归一成
+# `thinking:…`;`automatic` / `planning` / `towering` 等更长单词与带尾随
+# 正文的行不归一。无 badge 的 manual footer 不归一(返回方向待真实矩阵)。
+# 2026-11-21(台账 252):归一化之前,`parse_ui_status` 还会剔除「精确
+# badge + thinking 槽、但 badge 与槽之间**没有真实模型 token**」的行
+# (`kimi_badge_line_missing_model`)——窄终端把模型段整个截掉时
+# (`auto thinking: …` 这类),归一化 + model 正则的 badge 可选组会把
+# badge 本身误读成模型并补出 manual 权限假证据;真实帧的 badge 与槽之间
+# 必有模型 token,不受影响。负例回归:
+# `parse_ui_status_kimi_badge_thinking_slot_without_model_is_not_evidence`。
+[agents.status_patterns]
+permission = '(?im)^[ \t]*\[?[ \t]*(never ask|ask when needed|auto|yolo|plan|swarm|tower)[ \t]*\]?[ \t]+(?:(?:swarm|tower)[ \t]+)?(?:\[goal[ \t][^\]\n]*\]?|[A-Za-z0-9_][A-Za-z0-9_.\-/]*(?: [A-Za-z0-9_][A-Za-z0-9_.\-/]*)??(?:[ \t]+\([^)\n]*\))?(?:[ \t]+(?:thinking(?::[ \t]*[A-Za-z0-9_]+|:…|[ \t]{2}\S)|t(?:h(?:i(?:n(?:k(?:i(?:n)?)?)?)?)?)?…)|[ \t]{2,}(?:…/|/)[^\s]*))'
+model = '(?im)^[ \t]*(?:\[?(?:never ask|ask when needed|auto|yolo|plan|swarm|tower)\]?[ \t]+(?:(?:swarm|tower)[ \t]+)?)?(?:\[goal[ \t][^\]\n]*\][ \t]+)?([A-Za-z0-9_][A-Za-z0-9_.\-/]*(?: [A-Za-z0-9_][A-Za-z0-9_.\-/]*)??(?:[ \t]+\([^)\n]*\))?)(?:[ \t]+(?:thinking(?::[ \t]*[A-Za-z0-9_]+|:…|[ \t]{2}\S)|t(?:h(?:i(?:n(?:k(?:i(?:n)?)?)?)?)?)?…)|[ \t]{2,}(?:…/|/)[^\s]*)'
+thinking = '(?im)^[ \t]*(?:\[?(?:never ask|ask when needed|auto|yolo|plan|swarm|tower)\]?[ \t]+(?:(?:swarm|tower)[ \t]+)?)?(?:\[goal[ \t][^\]\n]*\][ \t]+)?[A-Za-z0-9_][A-Za-z0-9_.\-/]*(?: [A-Za-z0-9_][A-Za-z0-9_.\-/]*)?(?:[ \t]+\([^)\n]*\))?[ \t]+thinking:[ \t]*(minimal|low|medium|high|xhigh|max)\b'
+context = '(?im)^[ \t]*context:[ \t]*(\d+)%[ \t]*(?:\(([^)\n]+)\))?'
+
+# 2026-10-21(通用 Agent 配置优化 Phase 2):配置键 → 状态栏维度。
+# thinking.effort 写进 ~/.kimi-code/config.toml 后要重启 kimi-code 才生效,
+# 而生效与否在状态栏上看得见(thinking: minimal|low|medium|high|xhigh|max)——
+# 这条映射让「写进去了」升级成「生效了」的后验确认。
+[agents.status_dimensions]
+"thinking.effort" = "thinking"
+
+[agents.detect]
+command = "kimi"
+# 2026-09-27(本机实测,SEA 二进制字符串 `process.title = PROCESS_NAME`
+# 实证):kimi-code 启动即把进程标题改写为 "kimi-code" —— macOS 上
+# proctitle 只能覆写进原 argv 内存,`kimi` 裸启动(argv 仅 4 字节)
+# 放不下、ps 仍显示 `kimi`;`kimi -r <session-id>` 恢复会话时 argv
+# 够长,ps 里变成 `kimi-code`(尾随空格填充)。白名单只认 command 时
+# 该 pane 的 watcher 永久静默(appeared/busy/idle/status_update 全停,
+# 侧栏卡片消失)。
+aliases = ["kimi-code"]
+version_regex = '(\d+\.\d+\.\d+)'
+
+[agents.install]
+methods = [
+  { kind = "script", url = "https://code.kimi.com/kimi-code/install.sh" },
+  { kind = "brew", formula = "kimi-code" },
+  { kind = "npm", package = "@moonshot-ai/kimi-code" },
+]
+
+[agents.launch]
+command = "kimi"
+resume_command = "kimi --continue"
+
+[[agents]]
+id = "opencode"
+display_name = "OpenCode"
+homepage = "https://opencode.ai/docs/"
+collaborative = true
+# 2026-08-21 实测(opencode alt-screen TUI):空闲画面尾部 = 消息列表 + 输入框
+# (底边 `╹▀▀▀…`)+ 底部状态栏(`… ctrl+p commands`)。取输入框底边锚点:
+# busy/用户输入时画面 hash 变,不会误判空闲。
+# interaction_patterns(waiting 审批菜单,2026-08-21 实测:PTY 起 opencode,
+# 项目内 opencode.json 置 bash=ask,令其跑 `ls -la` 触发权限弹窗,@xterm/
+# headless 还原屏幕):弹窗尾部 = `△ Permission required` + `# Shell command`
+# + `$ <cmd>` + 选项行 `Allow once   Allow always   Reject` + 快捷键 footer。
+# 取两条弹窗独有锚点;选项是 ⇆ 选择式(非数字菜单),menu_options 解析不到
+# 编号序列属预期(前端退化为聚焦/忽略按钮)。两锚点在空闲帧/流式输出中
+# 均不出现(交叉核对过 OPENCODE_IDLE_REAL)。
+interaction_patterns = [
+  '△ Permission required',
+  'Allow once\s+Allow always\s+Reject',
+  # 2026-09-19(master 源码实证,packages/tui/src/routes/session/):
+  # question 工具问答面板(question.tsx)—— 编号选项 `1. label` + footer
+  # 单行 `⇆ tab  ↑↓ select  enter confirm  esc dismiss`(单问题无 ⇆ tab)。
+  # footer 在选项下方,menu_options 定位不到编号序列(面板支持数字键
+  # 直选,但解析器拿不到序列),前端退化为聚焦/忽略。权限流程两个子阶段
+  # 补锚(permission.tsx):always 二次确认 = body `… until OpenCode is
+  # restarted`;reject 理由输入 = `Tell OpenCode what to do differently`。
+  '↑↓ select.*esc dismiss',
+  'until OpenCode is restarted',
+  'Tell OpenCode what to do differently',
+]
+idle_patterns = [
+  '(?m)^\s*╹▀',
+  'ctrl\+p commands',
+]
+# 运行状态行解析(2026-09-23;证据 = 本机 opencode 1.18.32 真实捕获:
+# python pty.fork 起 opencode,原始 PTY 流经屏幕还原取尾部)。状态行是
+# 输入框内最后一格内容、紧随底边 `╹▀`(实测两帧:空闲首页 120 列
+# `┃  Build · DeepSeek V4.1 Flash OpenCode Go · max`;会话视图 170 列
+# `┃  Build · DeepSeek V4.1 Flash OpenCode Go …(行尾叠侧栏 cwd)`)。形态
+# (TUI 组件源码实证:`Build|Plan` = agent 名 titlecase;`auto` =
+# permission.mode==="auto" 时的徽标;分隔符 `·` = U+00B7):
+# `<Agent> [auto] · <model> <provider> [· <variant>]`。
+# 三段锚都用「状态行 + 下一行是输入框底边 `╹▀`」——消息区不存在该
+# 组合(markdown 里的 `Build · x` 行不会紧贴底边),prose 误报面由
+# 结构锚定收掉。model 段 = `<model> <provider>`(渲染上是两个无分隔
+# 文本节点,纯文本还原后无法切分,整段取用;行尾右对齐 cwd / padding
+# 由「两个以上空格 + 行内容」或行尾吸收,捕获后 trim);thinking =
+# variant(`ctrl+t` 循环的模型变体如 `max`;无 variant 时不渲染该段,
+# 留 None);permission = agent 模式(build / plan,`auto` 徽标跳过 ——
+# 自动批准语义留待实测再定,当前不占段)。自定义 agent 名不在
+# build|plan 枚举内,不解析(沿用「只配实测模式」约束)。
+# 已知缺口(实测边界,2026-09-23):
+# ① context 用量在 1.18.32 移入会话侧栏(插件 slot:
+# `Context / <tokens> tokens / <pct>% used / $<cost> spent`)——侧栏在
+# 会话右侧栏顶部、窄终端不渲染,且不在 watcher 的尾部 15 行窗口内,当前解析不到
+# (context 段留空);旧版 0.3.x 的 footer `8.5K (1%)` 形态随版本移除,
+# 不再兼容(旧帧仍能解析出 build/model,模型段会带旧式后缀)。
+# ② 状态文本接近框宽时 opencode 进入紧凑布局(边界随模型名长度漂移;
+# 本机模型串实测):≤47 列状态行折行、不再紧贴底边(45 列 `·` 两侧无
+# 空格 `Build·DeepSeek…`,46/47 列 `·` 前有空格 `Build ·DeepSeek…`);
+# 48 列单行但 `·` 后空格被压掉(`Build ·DeepSeek …`)且状态行下方多一
+# 空 `┃` 行;49 列起恢复 `Build · DeepSeek …` 且紧贴
+# 底边。2026-11-12 修订(controller run 9f14505e7887,52 列 dev 验收窗格
+# 字节级真机帧,opencode 1.19.5):「长模型锚点 + variant」在 52 列仍进入
+# 紧凑分隔 —— 第一个 `·` 前保留一个空格、后被压掉(`Build` col 6-10 /
+# space col 11 / `·` col 12 / model col 13),variant 前的第二个 `·` 仍是
+# ` · ` 间隔。三段分隔符容忍度放宽为 `·` 两侧空白可选(`[ \t]*·[ \t]*`),
+# 结构锚放宽为「状态行与底边之间至多一**仅含左边框的空白行**」
+# (`(?:\n[ \t]*┃[ \t]*)?\n[ \t]*╹▀`;run 17f489ce05b5 真机帧:紧凑重绘
+# 把空 `┃` 行插在状态行与底边之间、底边降到下一行,第一键 high / 第二键
+# low 读回成功而第三键读回失明):两种紧凑帧照常解析(apply 逐键读回
+# 不再中途失明);消息区同形文本仍不命中(隔行有内容 / 两个空行 / 两空
+# 行夹内容全失配)。折行形态(状态行折成多行)仍全不命中。
+# ③ 状态行是否进尾部 15 行窗口取决于窗格高度:首页视图输入框不贴底
+# (120×44 实测状态行在屏中部、不在尾部窗口内 → 三段留空),会话视图
+# 输入框贴底、稳定命中(运行中常态)。fixture 的成功带高度成分;若未来
+# 要保首页视图解析需放宽 tail_of 窗口,当前不做(展示层 best-effort)。
+# ④ 脆弱形态(理论,未实测):模型名含 `·`(分隔符必需排除,整段
+# 失配)、variant 后只有单空格再跟内容(`· max /path`,单空格挡死
+# 收尾;真实帧 cwd 右对齐、2+ 空格,不触发)。
+[agents.status_patterns]
+permission = '(?im)^[^\n]*?\b(build|plan)\b(?:[ \t]+auto)?[ \t]*·[ \t]*[^\n]*(?:\n[ \t]*┃[ \t]*)?\n[ \t]*╹▀'
+model = '(?im)^[^\n]*?\b(?:build|plan)\b(?:[ \t]+auto)?[ \t]*·[ \t]*([^\n·]+?)(?:[ \t]*·[ \t]*\S+)?(?:[ \t]{2,}[^\n]*)?(?:\n[ \t]*┃[ \t]*)?\n[ \t]*╹▀'
+thinking = '(?im)^[^\n]*?\b(?:build|plan)\b(?:[ \t]+auto)?[ \t]*·[ \t]*[^\n·]+?[ \t]*·[ \t]*([A-Za-z0-9_.\-]+)(?:[ \t]{2,}[^\n]*)?(?:\n[ \t]*┃[ \t]*)?\n[ \t]*╹▀'
+
+[agents.detect]
+command = "opencode"
+version_regex = '(\d+\.\d+\.\d+)'
+
+[agents.install]
+methods = [
+  { kind = "script", url = "https://opencode.ai/install" },
+  { kind = "brew", formula = "opencode" },
+  { kind = "npm", package = "opencode-ai" },
+]
+
+[agents.launch]
+command = "opencode"
+resume_command = "opencode --continue"
+
+[[agents]]
+id = "codex"
+display_name = "Codex"
+# 官方文档站 2026 年从 developers.openai.com/codex/* 迁至 learn.chatgpt.com
+# (旧址一律 308,见 docs/agents/codex/INDEX.md),homepage 直指新址。
+homepage = "https://learn.chatgpt.com/docs/codex/cli"
+collaborative = true
+# 2026-09-08 实测(codex-cli 0.153.4,alt-screen TUI;python pty.fork 捕获,
+# @xterm/headless 还原):空闲画面尾部 = 消息 scrollback + 输入行
+# `› Ask Codex to do anything`(空输入占位文本)+ 状态行 `<model> · <cwd>`。
+# 取占位行整行锚点:用户输入时变 `› <内容>`(画面 hash 变);审批弹窗与
+# 命令执行中输入行被弹窗顶替、不渲染;等待模型时占位行虽在屏上,但
+# `Working (Ns …)` / `Reconnecting (Ns …)` 计时行每秒变,过不了画面静止
+# 阈值(0.153 实测未见「静止且占位行在屏」的忙碌态,故不配
+# busy_patterns —— `◦ Running …` 行会留在 scrollback,拿它做否决项会
+# 永久压住 idle,kimi-code 2026-09-01 教训的反面)。
+# 帧来源如实说明:首屏空闲帧取自真实登录态;审批帧与回合结束帧由本地
+# Responses-API stub(127.0.0.1,回一条 exec_command function_call)驱动
+# 真实 TUI 捕获 —— 实测时本机 api.openai.com 不可达,模型后端是 stub,
+# 渲染/审批/按键管线全是真 codex。
+# interaction_patterns(同批实测):审批弹窗 = `Would you like to run the
+# following command?` + Environment/Reason + `$ <cmd>` + 数字选项
+# `› 1. Yes, proceed (y)` / `2. Yes, and don't ask again …` / `3. No, …`
+# + footer `Press enter to confirm or esc to cancel`。取弹窗独有的 prompt
+# 行 + footer 行;不取选项行 —— `Yes, and don't ask again` 与 claude-code
+# 既有模式共用语(交叉命中无碍:patterns 按前台进程识别的 agent_id 隔离)。
+# 数字菜单选中行前缀是 `›`(U+203A),parse_option_line 已收录(2026-09-08)。
+interaction_patterns = [
+  'Would you like to run the following command\?',
+  'Press enter to confirm or esc to cancel',
+  # 2026-09-19(0.154.0 本机安装二进制字符串实证;帧未捕获,按已捕获的
+  # 命令审批同构 —— 同一审批 widget,仅标题/选项文案不同):补丁审批
+  # `Would you like to make the following edits?`(默认审批模式下高频,
+  # 此前完全锚不到)、权限请求 `Would you like to grant these
+  # permissions?`、终端输入 `Would you like to send input to (the
+  # existing) terminal?`、目录信任 `Do you trust the contents of this
+  # directory?`;新版动态工具/MCP 审批屏选项 `Allow this request and
+  # continue.` / `Decline this request and continue.`(选项行锚点,标题行
+  # 未实证;menu_options 序列可能不从 1 开始而判空,前端退化为聚焦/忽略)。
+  'Would you like to make the following edits\?',
+  'Would you like to grant these permissions\?',
+  'Would you like to send input to (the existing )?terminal',
+  'Do you trust the contents of this directory\?',
+  'Allow this request and continue',
+  'Decline this request and continue',
+]
+idle_patterns = [
+  '(?m)^\s*› Ask Codex to do anything\s*$',
+]
+
+# 运行状态行解析(2026-09-20):空闲状态行 `<model> · <cwd>`(2026-09-08
+# 实测,见上方 interaction_patterns 注释),模型名在 ` · ` 前。
+# 2026-09-20 实测帧(CODEX_IDLE_REAL)显示模型名与 ` · ` 之间还有
+# reasoning effort 槽(`gpt-5-codex default · /path`):模型名后允许
+# 一个可选 effort token(v2.3.5 review MAJOR-1,旧正则没有它,真实帧
+# 永不命中)。分隔空白一律 `[ \t]` 不跨行(v2.3.5 review MINOR-3:
+# `\s` 会吞折行);token 字符集 ASCII(v2.3.5 round-2 review MINOR-2:
+# `\w` Unicode 感知,`模型 · /path` 这类行文会把 `模型` 误抓成模型名)。
+# best-effort:其他含 ` · ` 分隔的行有误报风险,实测漂移再收窄;reasoning
+# effort / approval / context stats 默认不上屏,不配(模型另有模型库绑定
+# 兜底,屏幕解析优先)。
+# 2026-12-09:补充 `Provider (model)` 与 `provider/model` 托管显示名支持,
+# 同时保持 CJK 起首行文不命中(ASCII 前导锚定 + 右侧括号闭合收束)。
+[agents.status_patterns]
+model = '(?m)^[ \t]*([A-Za-z0-9_][A-Za-z0-9_.\-/]*(?:(?:[ \t]+[^\s·]+){0,4}[ \t]+\([^)\n]+\))?)(?:[ \t]+[A-Za-z0-9_.\-]+)?[ \t]+·[ \t]+\S'
+
+[agents.detect]
+command = "codex"
+version_regex = '(\d+\.\d+\.\d+)'
+
+[agents.install]
+methods = [
+  { kind = "npm", package = "@openai/codex" },
+  { kind = "brew", formula = "codex", cask = true },
+]
+
+# 2026-09-09 方案 B:kaya 的 codex 配置自包含在 $CODEX_HOME/kaya.config.toml
+# (profile 文件,与官方 base config.toml 叠加;src-tauri agent_config.rs 模块头
+# 有背景)。--profile 指向缺失的 profile 文件时被 codex 静默忽略、回退 base
+# config(0.153.4 实测 `codex --profile does-not-exist exec` 无告警照常跑),
+# 所以未配置 kaya 的用户用同一 launch 命令行为与裸 `codex` 完全一致。
+[agents.launch]
+command = "codex --profile kaya"
+resume_command = "codex --profile kaya resume --last"
+
+[[agents]]
+id = "antigravity-cli"
+display_name = "Antigravity CLI"
+homepage = "https://antigravity.google/docs/getting-started?tab=cli"
+collaborative = false
+
+[agents.detect]
+command = "agy"
+version_regex = '(\d+\.\d+\.\d+)'
+
+[agents.install]
+methods = [
+  { kind = "script", url = "https://antigravity.google/cli/install.sh" },
+]
+
+# `-c` 继续当前目录最近的会话。同一目录的不同 pane 共享最近会话选择。
+[agents.launch]
+command = "agy"
+resume_command = "agy -c"

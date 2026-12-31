@@ -1,0 +1,1 @@
+(?:[.!]\s+|[,，。;；?！？…\n]\s*)(?:(?:然后|接着|另外|顺便|之后|还有)\s*|(?:and\s+then|then|next|also|after\s+that)[,，]?\s+)(?:(?:帮我|请|麻烦)\s*|please\s+)?(?:解释|告诉|分析|修改|修复|处理|执行|运行|检查|查看|翻译|总结|实现|部署|创建|生成|删除|写|(?:explain|tell|analyze|fix|run|write|create|delete|check|review|translate|summarize|implement|deploy|update)(?:[^A-Za-z0-9_.-]|\.(?:\s|$)|$))

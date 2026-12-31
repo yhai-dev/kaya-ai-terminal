@@ -1,0 +1,368 @@
+# provider_catalog_overlay.toml — 供应商目录本地覆盖层(手工维护)。
+#
+# 与 models.dev 蒸馏快照 provider_catalog.json 在 kaya_core::catalog 合并:
+#   - 同 id:endpoints 按协议增补/覆盖,featured / auth_kinds / website /
+#     [provider.oauth] 覆盖(写了的键整体替换,未写不摘除;name / family
+#     不参与同 id 合并 —— 2026-10-16 Task 14 起合并层不再消费这两个键;
+#     要改显示名 / 换族请改蒸馏脚本或换 id 新建条目);
+#   - 新 id:整条新增(models.dev 没有的条目,name / family 必填);
+#   - hidden = true:黑名单,从目录摘除(即使蒸馏里有)。
+#
+# 上下文窗口 / 输出上限 / 思考能力 / 能力与档位(2026-10-21;thinking 2026-10-22;
+# 能力与档位 2026-10-23):模型行可带
+# `context_window` / `max_output_tokens`(tokens)、`thinking`(bool)、
+# `thinking_efforts` / `input_modalities`(字符串数组)与 `tool_use`(bool)——
+#   [[provider.models]]
+#   id = "<模型 id>"
+#   context_window = 1048576
+#   max_output_tokens = 32768
+#   thinking = true
+#   thinking_efforts = ["low", "medium", "high"]
+#   input_modalities = ["text", "image"]
+#   tool_use = true
+# 同 id 的模型行:写了的键覆盖蒸馏值,未写的不动(摘不动蒸馏的 vision;
+# 数组类键**非空才覆盖**);新 id 的模型行:整行新增。这是「按端点人工
+# 核实」层 —— 同一模型在不同部署的窗口 / 能力差很多(官方值与渠道真实值
+# 不符时在此修正);蒸馏层是 models.dev 的 limit.context / limit.output
+# (官方值)、reasoning(思考标记)、reasoning_options(档位)、
+# modalities.input(输入模态)与 tool_call(工具调用)。
+# `thinking = false` 表示「该渠道的该模型**不**支持思考」—— 精确命中时
+# 直接生效(不会被同族兄弟变体的 true 推翻)。
+#
+# Phase 3 OAuth 声明:`[provider.oauth]` 块(flow / client_id / 端点)。
+# ⚠️ client_id 与端点只在 Rust 侧消费(启动走 Task 3 provider_oauth_start,
+# Rust 按 provider_id 重查目录),IPC 只暴露 flow / coming —— 前端不把
+# 这些字段当启动依据。coming=true 的条目仅留位,不可启动。
+#
+# 首部分 = 原前端 PRESETS(src/components/SettingsModels.tsx)13 条的三协议
+# 端点知识平移,featured 10/20/30… 即添加选择器排序键(小在前)。
+#
+# id 选择口径(2026-10-16):预设的 base_url 归属哪个蒸馏条目,看 **host 与
+# 蒸馏 api 精确一致**的变体 —— models.dev 把国际站 / 中国站拆成两个 id
+# (moonshotai / moonshotai-cn、alibaba / alibaba-cn、siliconflow /
+# siliconflow-cn;智谱的中国站是 zhipuai,zai 是国际站 api.z.ai)。原 13 条
+# 预设全部是中国站端点,故挂到对应 -cn / zhipuai 变体;国际站变体不复制
+# 中国站端点(两站账号 / key 不通用,复制会把国际站用户指向错误端点)。
+
+# ── DeepSeek(三协议齐备;codex 取 OpenAI 栏 Responses wire 直连可用)──
+[[provider]]
+id = "deepseek"
+featured = 10
+website = "https://platform.deepseek.com"
+auth_kinds = ["api_key"]
+[provider.endpoints.chat]
+base_url = "https://api.deepseek.com/v1"
+[provider.endpoints.anthropic]
+base_url = "https://api.deepseek.com/anthropic"
+[provider.endpoints.openai]
+base_url = "https://api.deepseek.com/v1"
+wire = "both"
+
+# ── Kimi (Moonshot):预设是 api.moonshot.cn → 挂 moonshotai-cn ──
+[[provider]]
+id = "moonshotai-cn"
+featured = 20
+website = "https://platform.moonshot.cn"
+auth_kinds = ["api_key"]
+[provider.endpoints.chat]
+base_url = "https://api.moonshot.cn/v1"
+[provider.endpoints.anthropic]
+base_url = "https://api.moonshot.cn/anthropic"
+[provider.endpoints.openai]
+base_url = "https://api.moonshot.cn/v1"
+
+# ── Kimi (Moonshot) 国际站:api.moonshot.ai → 挂 moonshotai(2026-10-17
+#    review M-9)—— 蒸馏条目只有 openai 族 api,anthropic 端点知识缺失。
+#    只补国际站自己的端点(与中国站同构,官方文档同形态);两站账号 / key
+#    不通用,不互拷端点。不带 featured:排序键只给原 13 条预设变体,国际站
+#    不进添加选择器前排。
+[[provider]]
+id = "moonshotai"
+website = "https://platform.moonshot.ai"
+auth_kinds = ["api_key"]
+[provider.endpoints.chat]
+base_url = "https://api.moonshot.ai/v1"
+[provider.endpoints.anthropic]
+base_url = "https://api.moonshot.ai/anthropic"
+[provider.endpoints.openai]
+base_url = "https://api.moonshot.ai/v1"
+
+# ── Kimi Coding Plan(一条同时服务 Chat / Claude Code / Kimi Code /
+#    OpenCode / Codex)──
+[[provider]]
+id = "kimi-code-plan-cn"
+featured = 30
+website = "https://www.kimi.com/coding"
+auth_kinds = ["api_key", "oauth"]
+[provider.endpoints.chat]
+base_url = "https://api.kimi.com/coding/v1"
+[provider.endpoints.anthropic]
+base_url = "https://api.kimi.com/coding"
+[provider.endpoints.openai]
+base_url = "https://api.kimi.com/coding/v1"
+wire = "both"
+# Phase 3:官方 public client_id(device_code flow;端点 auth.kimi.com,
+# refresh 与换 token 同端点轮换)。client_id / 端点只在 Rust 侧消费,
+# IPC 只暴露 flow / coming;verification_url 是上屏 URL 的 allowlist
+# 前缀(Task 2 消费,真机响应 origin 不符时按实测更新)。
+[provider.oauth]
+flow = "device_code"
+client_id = "17e5f671-d194-4dfb-9706-5516cb48c098"
+device_authorization_endpoint = "https://auth.kimi.com/api/oauth/device_authorization"
+token_endpoint = "https://auth.kimi.com/api/oauth/token"
+verification_url = "https://www.kimi.com/code/authorize_device"
+
+# ── Anthropic:models.dev 条目 api 为空(官方 SDK 走默认端点)进不了蒸馏,
+#    纯 overlay 补齐;预设只有 anthropic 切片 ──
+[[provider]]
+id = "anthropic"
+name = "Anthropic"
+family = "anthropic"
+featured = 40
+website = "https://console.anthropic.com"
+auth_kinds = ["api_key"]
+[provider.endpoints.anthropic]
+base_url = "https://api.anthropic.com"
+# Phase 3 OAuth 留位:coming=true 不可启动(官方对第三方 OAuth 政策收紧,
+# 需单独评估后才放开)。flow 取 browser_loopback —— Claude Code 官方登录
+# 走本机 loopback 回调,与真实机制一致;deep_link 变体保留给未来需要
+# 自定义 scheme 的供应商。无 client_id(未取得官方第三方 client)。
+[provider.oauth]
+flow = "browser_loopback"
+client_id = ""
+coming = true
+
+# ── GLM (Zhipu):预设是 open.bigmodel.cn → 挂 zhipuai(zai 是国际站
+#    api.z.ai,勿混)──
+[[provider]]
+id = "zhipuai"
+featured = 50
+website = "https://open.bigmodel.cn"
+auth_kinds = ["api_key"]
+[provider.endpoints.chat]
+base_url = "https://open.bigmodel.cn/api/paas/v4"
+[provider.endpoints.anthropic]
+base_url = "https://open.bigmodel.cn/api/anthropic"
+[provider.endpoints.openai]
+base_url = "https://open.bigmodel.cn/api/paas/v4"
+
+# ── MiniMax:预设 host api.minimaxi.com 在蒸馏里无同 host 变体
+#    (minimax = minimax.io 国际站 / minimax-cn = minimax.cn),按既定映射
+#    挂 minimax;蒸馏 family 为 anthropic,chat / openai 端点由本 overlay
+#    增补(openai 兼容协议)──
+[[provider]]
+id = "minimax"
+featured = 60
+website = "https://platform.minimaxi.com"
+auth_kinds = ["api_key"]
+[provider.endpoints.chat]
+base_url = "https://api.minimaxi.com/v1"
+[provider.endpoints.anthropic]
+base_url = "https://api.minimaxi.com/anthropic"
+[provider.endpoints.openai]
+base_url = "https://api.minimaxi.com/v1"
+
+# ── Qwen (DashScope):阿里云百炼 OpenAI 兼容模式,预设是
+#    dashscope.aliyuncs.com → 挂 alibaba-cn ──
+[[provider]]
+id = "alibaba-cn"
+featured = 70
+website = "https://bailian.console.aliyun.com"
+auth_kinds = ["api_key"]
+[provider.endpoints.chat]
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+# ── SiliconFlow:预设是 api.siliconflow.cn → 挂 siliconflow-cn ──
+[[provider]]
+id = "siliconflow-cn"
+featured = 80
+website = "https://cloud.siliconflow.cn"
+auth_kinds = ["api_key"]
+[provider.endpoints.chat]
+base_url = "https://api.siliconflow.cn/v1"
+
+# ── Ollama:models.dev 无此家(本地),纯 overlay ──
+[[provider]]
+id = "ollama"
+name = "Ollama"
+family = "openai"
+featured = 90
+[provider.endpoints.chat]
+base_url = "http://localhost:11434/v1"
+[provider.endpoints.openai]
+base_url = "http://localhost:11434/v1"
+
+# ── OpenCode Zen:模型网关,只有部分模型(DeepSeek / MiniMax / GLM /
+#    Kimi 系)走 chat-completions 端点;蒸馏的 opencode 条目
+#    (inference/v1)是同家另一条产品线,Zen 端点由本 overlay 增补 ──
+[[provider]]
+id = "opencode"
+featured = 100
+website = "https://opencode.ai/zen"
+auth_kinds = ["api_key"]
+[provider.endpoints.chat]
+base_url = "https://opencode.ai/zen/v1"
+
+# ── OpenAI:models.dev 条目 api 为空(同 Anthropic),纯 overlay 补齐 ──
+[[provider]]
+id = "openai"
+name = "OpenAI"
+family = "openai"
+featured = 110
+website = "https://platform.openai.com"
+auth_kinds = ["api_key"]
+[provider.endpoints.chat]
+base_url = "https://api.openai.com/v1"
+[provider.endpoints.openai]
+base_url = "https://api.openai.com/v1"
+wire = "both"
+# Phase 3 OAuth 留位:coming=true 不可启动(ChatGPT/Codex 走 browser
+# loopback,真机验证后放开)。无 client_id(未取得官方第三方 client)。
+[provider.oauth]
+flow = "browser_loopback"
+client_id = ""
+coming = true
+
+# ── OpenAI ChatGPT 订阅(Codex)—— **与上面的 `openai` API Key 条目并存**,
+#    两者端点不同产品,凭据绝不可互发(切认证方式时把订阅 token 发去
+#    api.openai.com 会 401,把 API Key 发去 chatgpt.com 同样无效)──
+# 上游契约:Codex 官方客户端向 `https://chatgpt.com/backend-api/codex/responses`
+# 发 **Responses** 请求,鉴权 = `Authorization: Bearer <access token>` +
+# `chatgpt-account-id: <account id>`(从 ID token 的
+# `https://api.openai.com/auth` claims 解析)。三协议切片(Chat / Anthropic /
+# Responses)都落到同一个上游端点,靠网关的协议适配器换形状。
+#
+# `[provider.upstream] flavor = "chatgpt_responses"`:显式声明上游形态 ——
+# 所有内容请求精确发到 `/backend-api/codex/responses`,**绝不**拼出
+# `/backend-api/codex/v1/responses`(壳层按 preset 读取该 flavor,core
+# 不按 host 猜)。
+[[provider]]
+id = "openai-chatgpt"
+name = "OpenAI ChatGPT 订阅(Codex)"
+family = "openai"
+featured = 115
+website = "https://chatgpt.com/codex"
+auth_kinds = ["oauth"]
+[provider.endpoints.chat]
+base_url = "https://chatgpt.com/backend-api/codex"
+[provider.endpoints.anthropic]
+base_url = "https://chatgpt.com/backend-api/codex"
+[provider.endpoints.openai]
+base_url = "https://chatgpt.com/backend-api/codex"
+wire = "responses"
+[provider.upstream]
+flavor = "chatgpt_responses"
+# Codex 官方 public client(与 codex CLI 同款;Authorization Code + PKCE,
+# loopback 端口仅 1455 → 1457)。client_id / 端点只在 Rust 侧消费,
+# IPC 只暴露 flow / coming。
+[provider.oauth]
+flow = "browser_loopback"
+client_id = "app_EMoamEEZ73f0CkXaXp7hrann"
+authorization_endpoint = "https://auth.openai.com/oauth/authorize"
+token_endpoint = "https://auth.openai.com/oauth/token"
+# ChatGPT backend 没有可依赖的 `/models` 目录契约 —— 模型清单走**编译期
+# 静态目录**(下方 `[[provider.models]]`),在线模型发现对该 preset 零网络。
+# 元数据与 Codex 官方目录一致(窗口 1.05M / 输出 128K /
+# 输入 text·image·pdf);Ultra 只给官方目录实际声明的模型,Luna 不含。
+[[provider.models]]
+id = "gpt-6-astra"
+vision = true
+thinking = true
+thinking_efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+input_modalities = ["text", "image", "pdf"]
+tool_use = true
+context_window = 1050000
+max_output_tokens = 128000
+[[provider.models]]
+id = "gpt-6.1-sol"
+vision = true
+thinking = true
+thinking_efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+input_modalities = ["text", "image", "pdf"]
+tool_use = true
+context_window = 1050000
+max_output_tokens = 128000
+[[provider.models]]
+id = "gpt-6-sol"
+vision = true
+thinking = true
+thinking_efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+input_modalities = ["text", "image", "pdf"]
+tool_use = true
+context_window = 1050000
+max_output_tokens = 128000
+[[provider.models]]
+id = "gpt-6-luna"
+vision = true
+thinking = true
+thinking_efforts = ["low", "medium", "high", "xhigh", "max"]
+input_modalities = ["text", "image", "pdf"]
+tool_use = true
+context_window = 1050000
+max_output_tokens = 128000
+
+# Codex 默认窗口见 https://developers.openai.com/codex/models 。
+# 两个官方同 ID 模型卡公布 image 与 128K 输出。仅列文档共同公开的档位，
+# Ultra 依赖客户端和账号功能，不从其它模型的模板沿用。
+[[provider.models]]
+id = "gpt-6.2-astra"
+vision = true
+thinking = true
+thinking_efforts = ["low", "medium", "high", "xhigh", "max"]
+input_modalities = ["text", "image"]
+tool_use = true
+context_window = 272000
+max_output_tokens = 128000
+[[provider.models]]
+id = "gpt-6.2-sol"
+vision = true
+thinking = true
+thinking_efforts = ["low", "medium", "high", "xhigh", "max"]
+input_modalities = ["text", "image"]
+tool_use = true
+context_window = 500000
+max_output_tokens = 128000
+
+# ── OpenRouter:models.dev 条目 npm 为 @openrouter/ai-sdk-provider
+#    (不在协议白名单)进不了蒸馏,纯 overlay 补齐 ──
+[[provider]]
+id = "openrouter"
+name = "OpenRouter"
+family = "openai"
+featured = 120
+website = "https://openrouter.ai"
+auth_kinds = ["api_key"]
+[provider.endpoints.chat]
+base_url = "https://openrouter.ai/api/v1"
+[provider.endpoints.openai]
+base_url = "https://openrouter.ai/api/v1"
+
+# ── Custom (OpenAI compatible):空白模板,chat 切片空值由用户自填 ──
+[[provider]]
+id = "custom"
+name = "Custom (OpenAI compatible)"
+family = "openai"
+featured = 130
+[provider.endpoints.chat]
+base_url = ""
+
+# ── OpenCode Go / OpenCode Zen:2026-09-06 起强制 x-opencode-session 头
+#    (缺 → 400 MissingSessionID)。自定义头是路由属性,统一走网关注入
+#    (spec 2026-10-20 §4.1);$KAYA_SESSION_FINGERPRINT 请求期求值,
+#    同会话指纹稳定、跨会话分散 ──
+[[provider]]
+id = "opencode-go"
+[provider.extra_headers]
+x-opencode-session = "$KAYA_SESSION_FINGERPRINT"
+
+[[provider]]
+id = "opencode"
+[provider.extra_headers]
+x-opencode-session = "$KAYA_SESSION_FINGERPRINT"
+
+# ── 黑名单 ──
+# GitHub Copilot:models.dev 在册,但其 API 只接受 OAuth token(无 api_key
+# 申请入口),Phase 3 OAuth 框架落地前从添加选择器隐藏。
+[[provider]]
+id = "github-copilot"
+hidden = true

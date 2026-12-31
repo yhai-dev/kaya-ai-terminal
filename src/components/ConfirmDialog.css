@@ -1,0 +1,153 @@
+/* Round-90c: in-app confirmation modal. Replaces plugin-dialog's NSAlert
+ * so we can use kaya's logo + position the dialog on the shell pane (not
+ * the whole app). */
+
+/* macOS WKWebView 在后台/被遮挡窗口会冻结 keyframe 动画在 0%，若遮罩或弹窗从
+ * opacity: 0 起播会永久隐形并拦截点击，因此不设置入场关键帧动画。 */
+.confirm-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  /* scrim 与 Settings 的 .modal-mask 统一:0.55 黑 + blur 4px */
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(4px);
+  z-index: 10000; /* above xterm (10) and IME overlay (10) */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.confirm-dialog {
+  /* Round-96 (2026-07-09): dark-app palette alignment. Pre-round-96
+     used `--color-bg-elevated` / `--color-text` (variables from an
+     unrelated design system — they don't exist in our --bg/-text
+     palette, so the dialog always showed up as a stark #fff card
+     with #1a1a1a text on the dark app, even when the OS theme was
+     already dark). Now uses App.css tokens directly so the dialog
+     sits in the same dark F1-yellow/red palette as every other
+     surface in the app. Lock:
+     src/components/__tests__/ConfirmDialog.test.tsx (added) reads
+     the file as text and asserts the --color-* fallbacks are gone.
+  */
+  background: var(--bg-soft, #14181d);
+  color: var(--text, #e6e9ee);
+  border: 1px solid var(--border, #262d35);
+  border-radius: var(--radius-lg, 12px);
+  padding: 28px 32px 24px;
+  min-width: 320px;
+  max-width: 480px;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+  /* 不自带字体栈 —— 继承 App.css 全局栈,与其他界面一致 */
+}
+
+/* Default: app-center. Both top/left = 50% + the pop-in translate. */
+.confirm-dialog--app-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+/* Shell-pane-center: position set inline (left/top from JS measure). */
+.confirm-dialog--shell-pane {
+  position: absolute;
+  transform: translate(-50%, -50%);
+}
+
+.confirm-dialog-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 14px;
+  margin-bottom: 4px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+}
+
+.confirm-dialog-title {
+  font-size: 14px;
+  font-weight: 600;
+  /* Round-96: switch to App.css token; pre-round-96 was
+     --color-text-muted (didn't exist) → always #666 mid-gray on
+     dark dialog. --text-dim (#98a2b1) is the correct light gray
+     on the F1 dark app. */
+  color: var(--text-dim, #98a2b1);
+  margin-bottom: -4px;
+}
+
+/* Round-90c review: when no title is passed, collapse the title row so
+ * the modal visually shows just icon + message + buttons. The empty
+ * div is still in the DOM (aria-labelledby requires the id to exist). */
+.confirm-dialog-title[data-empty="true"] {
+  display: none;
+}
+
+.confirm-dialog-message {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text, #e6e9ee);
+  word-wrap: break-word;
+  max-width: 100%;
+}
+
+.confirm-dialog-actions {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.confirm-dialog-btn {
+  flex: 1;
+  padding: 8px 16px;
+  border-radius: var(--radius, 8px);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background 100ms, border-color 100ms;
+  font-family: inherit;
+}
+
+.confirm-dialog-btn:focus-visible {
+  /* Round-96: switch focus ring to the app's accent color so it
+     matches the send button focus state in App.css line 56-58
+     (`input:focus { border-color: var(--accent); }`). */
+  outline: 2px solid var(--accent, #f8b400);
+  outline-offset: 2px;
+}
+
+.confirm-dialog-btn--cancel {
+  background: var(--bg-elev, #1a1f25);
+  color: var(--text, #e6e9ee);
+  border-color: var(--border, #262d35);
+}
+
+.confirm-dialog-btn--cancel:hover {
+  background: var(--border, #262d35);
+}
+
+.confirm-dialog-btn--ok {
+  /* Round-96: keep the OK button visually primary. The F1-yellow
+     accent reads as a destructive / affirmative action and matches
+     the rest of the app (App.css `.primary-btn`). The pre-round-96
+     blue #4f8cff came from a different design palette and was off-
+     brand in this dark-app context. */
+  background: var(--accent, #f8b400);
+  color: var(--on-accent, #1a1a1a);
+}
+
+.confirm-dialog-btn--ok:hover {
+  background: var(--accent-hover, #ffc824);
+}
+
+/* Round-96 (2026-07-09): dropped the `prefers-color-scheme: dark`
+   override block. With the dialog background, text, and buttons
+   now using App.css tokens, the dialog already renders in the
+   dark-app palette in BOTH OS light and dark modes — the
+   overrides were redundant and would have continued to drift
+   from App.css. The OS theme no longer affects the dialog
+   appearance (matches the rest of the app, which is dark-only).
+*/

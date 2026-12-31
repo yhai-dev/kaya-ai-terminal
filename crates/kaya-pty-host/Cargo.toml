@@ -1,0 +1,23 @@
+[package]
+name = "kaya-pty-host"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+kaya-pty-protocol = { path = "../kaya-pty-protocol" }
+libc.workspace = true
+parking_lot.workspace = true
+portable-pty.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+vt100 = "0.16"
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["process", "signal", "term"] }
+
+[dev-dependencies]
+tempfile.workspace = true

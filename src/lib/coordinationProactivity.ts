@@ -1,0 +1,12 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { ExternalCoordinationEvent,ExternalSourceBinding,ProactiveObservation,ProactiveRule,ProactivityPolicy,StallSample } from "./coordinationProactivityTypes";
+export const proactivityGet=()=>invoke<ProactivityPolicy>("coordination_proactivity_get");
+export const proactivitySet=(args:Omit<ProactivityPolicy,"revision"|"rules"|"policy_version">&{expected_revision:number})=>invoke<ProactivityPolicy>("coordination_proactivity_set",{args});
+export const proactiveRuleUpsert=(args:{expected_policy_revision:number;expected_rule_revision:number|null;rule:ProactiveRule})=>invoke<ProactivityPolicy>("coordination_proactive_rule_upsert",{args});
+export const proactiveRuleDisable=(args:{rule_id:string;expected_policy_revision:number;expected_rule_revision:number})=>invoke<ProactivityPolicy>("coordination_proactive_rule_disable",{args});
+export const proactivityObservations=(limit=100)=>invoke<ProactiveObservation[]>("coordination_proactivity_observations_list",{args:{limit}});
+export const stallState=()=>invoke<StallSample[]>("coordination_stall_state");
+export const externalSourceList=()=>invoke<ExternalSourceBinding[]>("coordination_external_source_list");
+export const externalSourceUpsert=(args:{binding:ExternalSourceBinding;expected_revision:number|null})=>invoke<ExternalSourceBinding>("coordination_external_source_upsert",{args});
+export const externalSourceDisable=(source_id:string,expected_revision:number)=>invoke<ExternalSourceBinding>("coordination_external_source_disable",{args:{source_id,expected_revision}});
+export const externalEventImport=(expected_binding_revision:number,event:ExternalCoordinationEvent)=>invoke("coordination_external_event_import",{args:{expected_binding_revision,event}});

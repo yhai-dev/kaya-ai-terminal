@@ -1,0 +1,1155 @@
+#[cfg(unix)]
+mod unix_tests {
+    use super::super::{handle_host_event, on_agy_query_with};
+    use crate::pty_host_client::conn::{write_manifest_atomic, ClientRegLock, DEFAULT_RPC_TIMEOUT};
+    use crate::pty_host_client::manager::PtyHostPaths;
+    use crate::pty_host_client::transport::{ensure_dir_0700, recv_frame_with_fd, send_frame};
+    use crate::pty_host_client::{HostPtyMaster, PtyHostArtifact};
+    use crate::pty_tauri::hosted::unix_rt::{
+        make_hosted_writer, note_credit_released_with_hook, HostedPaneState,
+    };
+    use crate::pty_tauri::hosted::HostedRuntime;
+    use crate::pty_tauri::hosted_scrollback::{
+        lookup_hosted_scrollback, register_hosted_scrollback,
+    };
+    use crate::pty_tauri::hosted_ui::{HostedUiDispatcher, HostedUiEmitFn, HostedUiEvent};
+    use kaya_core::agents::instance::InstanceIdentity;
+    use kaya_core::pty::agy_status::{AgyDisplay, AgyOscFilter, AgyTurnStatus};
+    use kaya_core::pty::parser_credit::{AckRange, CreditBudgets, ParserCreditLedger};
+    use kaya_core::pty::{FgDetectFd, TerminalHistoryEntry};
+    use kaya_pty_host::server::{HostServer, HostServerConfig};
+    use kaya_pty_protocol::{
+        socket_path_for, token_file_path, AgyWireQuery, AgyWireStatus, AgyWireTurnStatus,
+        ControlRequest, ControlResponse, FrameKind, HostEvent, HostId, HostRecord, HostRole,
+        HostSessionId, PaneId, RegistryManifest, ScrollbackOffset, PTY_HOST_PROTOCOL_VERSION,
+    };
+    use parking_lot::Mutex as PlMutex;
+    use std::collections::VecDeque;
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
+        let dl = Instant::now() + timeout;
+        while Instant::now() < dl {
+            if pred() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        pred()
+    }
+
+    fn spawn_mock_host(
+        paths: &PtyHostPaths,
+        host_id: &HostId,
+        sha: &str,
+        detach_calls: Arc<AtomicUsize>,
+        credit_calls: Arc<AtomicUsize>,
+    ) -> std::thread::JoinHandle<()> {
+        ensure_dir_0700(&paths.control_dir).unwrap();
+        ensure_dir_0700(&paths.runtime_dir).unwrap();
+        ensure_dir_0700(&paths.terminal_dir).unwrap();
+        let tok_path = token_file_path(&paths.control_dir, host_id);
+        std::fs::write(&tok_path, "a".repeat(64)).unwrap();
+        std::fs::set_permissions(&tok_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let sock_path = socket_path_for(&paths.runtime_dir, host_id).unwrap();
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let pid = std::process::id();
+        let started_at = kaya_pty_host::vt_state::process_started_at(pid as i32).max(1);
+        {
+            let _lk = ClientRegLock::acquire(&paths.control_dir).unwrap();
+            write_manifest_atomic(
+                &paths.control_dir,
+                &RegistryManifest {
+                    schema_version: 1,
+                    hosts: vec![HostRecord {
+                        host_id: host_id.clone(),
+                        protocol_version: PTY_HOST_PROTOCOL_VERSION,
+                        binary_version: "1.2.0".into(),
+                        binary_sha256: sha.to_owned(),
+                        pid,
+                        started_at,
+                        socket_path: sock_path.to_string_lossy().into_owned(),
+                        token_file: tok_path.to_string_lossy().into_owned(),
+                        role: HostRole::Primary,
+                    }],
+                },
+            )
+            .unwrap();
+        }
+        let hid_srv = host_id.clone();
+        let sha_srv = sha.to_owned();
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            while let Ok(Some(frame)) = recv_frame_with_fd(&stream) {
+                let Ok(req) = serde_json::from_slice::<ControlRequest>(&frame.payload) else {
+                    break;
+                };
+                let resp = match req {
+                    ControlRequest::Hello { .. } => ControlResponse::HelloAck {
+                        protocol_version: PTY_HOST_PROTOCOL_VERSION,
+                        host_id: hid_srv.clone(),
+                        binary_version: "1.2.0".into(),
+                        binary_sha256: sha_srv.clone(),
+                        role: HostRole::Primary,
+                        sessions: vec![],
+                    },
+                    ControlRequest::DetachUi { .. } => {
+                        detach_calls.fetch_add(1, SeqCst);
+                        ControlResponse::Ok
+                    }
+                    ControlRequest::FlowCredit { .. } => {
+                        credit_calls.fetch_add(1, SeqCst);
+                        ControlResponse::Ok
+                    }
+                    ControlRequest::DetachClient => {
+                        let _ = send_frame(
+                            &stream,
+                            FrameKind::ControlResp,
+                            &serde_json::to_vec(&ControlResponse::Ok).unwrap(),
+                        );
+                        break;
+                    }
+                    _ => ControlResponse::Ok,
+                };
+                if send_frame(
+                    &stream,
+                    FrameKind::ControlResp,
+                    &serde_json::to_vec(&resp).unwrap(),
+                )
+                .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn event_router_handles_output_pre_ui_agy_status_query_off_lock_and_session_exited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = PtyHostPaths {
+            control_dir: tmp.path().join("ctrl-ev"),
+            runtime_dir: tmp.path().join("rt-ev"),
+            terminal_dir: tmp.path().join("term-ev"),
+        };
+        let sha = "c".repeat(64);
+        let host_id = HostId::parse("h-ev").unwrap();
+        let host = HostServer::start(HostServerConfig {
+            host_id: host_id.clone(),
+            binary_version: "1.2.0".into(),
+            binary_sha256: sha.clone(),
+            control_dir: paths.control_dir.clone(),
+            runtime_dir: paths.runtime_dir.clone(),
+            terminal_dir: paths.terminal_dir.clone(),
+            idle_grace: Duration::from_secs(30),
+            initial_role: HostRole::Primary,
+        })
+        .unwrap();
+
+        let rt = HostedRuntime::new_enabled(
+            paths.clone(),
+            Some(PtyHostArtifact {
+                source_path: PathBuf::from("/never-spawned"),
+                sha256: sha,
+                version: "1.2.0".into(),
+            }),
+            "4.0.0".into(),
+        );
+        let core = Arc::clone(rt.core.as_ref().unwrap());
+        let weak_core = Arc::downgrade(&core);
+        core.manager.connect_existing_and_ensure_primary().unwrap();
+        let conn = core.manager.primary_conn().unwrap();
+        let pane_id = PaneId::parse("pane-ev-live").unwrap();
+        let (ack, master_fd) = conn
+            .rpc(
+                &ControlRequest::CreateSession {
+                    pane_id: pane_id.clone(),
+                    host_session_id: None,
+                    shell: "/bin/sh".into(),
+                    args: vec![],
+                    cwd: None,
+                    env: vec![],
+                    zdotdir_path: None,
+                    cols: 80,
+                    rows: 24,
+                    scrollback_enabled: true,
+                },
+                DEFAULT_RPC_TIMEOUT,
+            )
+            .unwrap();
+        let (hs, shell_pid) = match ack {
+            ControlResponse::CreateSessionAck {
+                host_session_id,
+                shell_pid,
+                ..
+            } => (host_session_id, shell_pid),
+            other => panic!("unexpected ack: {other:?}"),
+        };
+        let fg_fd = master_fd.map(|fd| FgDetectFd::from_owned_with_shell_pid(fd, shell_pid));
+        assert!(fg_fd.as_ref().is_some_and(FgDetectFd::is_real_pty_fd));
+        core.manager
+            .register_pane(pane_id.clone(), host_id.clone(), hs.clone());
+
+        let alive = Arc::new(AtomicBool::new(true));
+        let history = Arc::new(std::sync::Mutex::new(TerminalHistoryEntry::new(
+            Arc::clone(&alive),
+        )));
+        let agy = Arc::new(PlMutex::new(AgyDisplay::default()));
+        let log_path = paths.terminal_dir.join("pane-ev-live.log");
+        register_hosted_scrollback(
+            log_path.clone(),
+            "owner-ev".into(),
+            pane_id.clone(),
+            host_id.clone(),
+            hs.clone(),
+            Arc::clone(&core.manager),
+        );
+        let ledger = Arc::new(ParserCreditLedger::production());
+        let agy_events: Arc<Mutex<Vec<HostedUiEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let ui_ev_cb = Arc::clone(&agy_events);
+        let ui_emit: HostedUiEmitFn = Arc::new(move |ev| {
+            // Background pty-host-ui-disp worker thread never acquires core.inner; keep it separate
+            // from the synchronous try_lock check below so main-thread locks cannot race async emits.
+            ui_ev_cb.lock().unwrap().push(ev);
+            Ok(())
+        });
+        let core_for_emit = Arc::clone(&core);
+        let agy_ev_cb = Arc::clone(&agy_events);
+        let agy_emit: HostedUiEmitFn = Arc::new(move |ev| {
+            // Deterministically prove synchronous agy_query emit_fn is NEVER invoked while holding core.inner!
+            assert!(
+                core_for_emit.inner.try_lock().is_some(),
+                "emit_fn must execute off core.inner lock"
+            );
+            agy_ev_cb.lock().unwrap().push(ev);
+            Ok(())
+        });
+        let init_ui = HostedUiDispatcher::spawn(
+            "gui-ev-agy".into(),
+            0,
+            Arc::clone(&ledger),
+            Arc::clone(&ui_emit),
+        )
+        .unwrap();
+        let init_tok = Arc::new(PlMutex::new(true));
+        {
+            let mut g = core.inner.lock();
+            g.session_to_pane
+                .insert((host_id.clone(), hs.clone()), pane_id.clone());
+            g.gui_to_pane.insert(
+                "gui-ev-agy".into(),
+                (
+                    pane_id.clone(),
+                    host_id.clone(),
+                    hs.clone(),
+                    Arc::clone(&init_tok),
+                ),
+            );
+            g.boot_agents.insert("pane-ev-live".into(), "claude".into());
+            g.panes.insert(
+                pane_id.clone(),
+                HostedPaneState {
+                    pane_id: pane_id.clone(),
+                    host_id: host_id.clone(),
+                    host_session_id: hs.clone(),
+                    log_path: log_path.clone(),
+                    owner_id: "owner-ev".into(),
+                    domain: kaya_core::pty::PaneWriteDomain::new(),
+                    writer: Arc::new(PlMutex::new(Box::new(std::io::sink()))),
+                    shell_pid,
+                    alive: Arc::clone(&alive),
+                    master: HostPtyMaster::new(80, 24),
+                    agy_display: Arc::clone(&agy),
+                    history_entry: Arc::clone(&history),
+                    history_seq: Arc::new(PlMutex::new(0)),
+                    fg_fd,
+                    scrollback_enabled: Arc::new(AtomicBool::new(true)),
+                    ui_rpc_lock: Arc::new(PlMutex::new(())),
+                    ui_gen: 1,
+                    attaching_ui: true,
+                    pre_ui_buf: VecDeque::new(),
+                    pre_ui_buf_bytes: 0,
+                    pre_ui_overflowed: false,
+                    ui: Some(init_ui),
+                    ui_emit_fn: Some(agy_emit),
+                    ui_credit_active: Some(init_tok),
+                },
+            );
+        }
+
+        // 1. OutputChunk during attaching_ui buffers into pre_ui_buf (deferring history
+        //    ingestion until attach finishes so host_seq ordering is preserved), while
+        //    normal chunks (attaching_ui == false) feed TerminalHistoryEntry off-lock.
+        handle_host_event(
+            &weak_core,
+            host_id.clone(),
+            HostEvent::OutputChunk {
+                host_session_id: hs.clone(),
+                host_seq: 10,
+                data: b"PRE_UI_BUFFERED\r\n".to_vec(),
+                offset: ScrollbackOffset::default(),
+            },
+        );
+        assert!(
+            !history
+                .lock()
+                .unwrap()
+                .tail(4096)
+                .0
+                .contains("PRE_UI_BUFFERED"),
+            "attaching_ui must defer history ingestion to preserve host_seq ordering"
+        );
+        {
+            let mut g = core.inner.lock();
+            let p = g.panes.get_mut(&pane_id).unwrap();
+            assert_eq!(p.pre_ui_buf.len(), 1);
+            assert_eq!(p.pre_ui_buf[0].0, 10);
+            p.attaching_ui = false;
+            p.pre_ui_buf.clear();
+            p.pre_ui_buf_bytes = 0;
+        }
+        handle_host_event(
+            &weak_core,
+            host_id.clone(),
+            HostEvent::OutputChunk {
+                host_session_id: hs.clone(),
+                host_seq: 11,
+                data: b"LIVE_HISTORY_FED\r\n".to_vec(),
+                offset: ScrollbackOffset::default(),
+            },
+        );
+        assert!(history
+            .lock()
+            .unwrap()
+            .tail(4096)
+            .0
+            .contains("LIVE_HISTORY_FED"));
+
+        // 2. [B2] AgyStatus updates AgyDisplay off-lock and reconciles to Working!
+        let owner = InstanceIdentity {
+            pid: std::process::id() as i32,
+            started_at: 12345,
+        };
+        handle_host_event(
+            &weak_core,
+            host_id.clone(),
+            HostEvent::AgyStatus {
+                host_session_id: hs.clone(),
+                status: AgyWireStatus {
+                    owner_pid: owner.pid,
+                    owner_started_at: owner.started_at,
+                    status: Some(AgyWireTurnStatus::Working),
+                    host_seq: 10,
+                    age_ms: 5,
+                },
+            },
+        );
+        let reconciled = agy
+            .lock()
+            .reconcile(Some(owner))
+            .expect("AgyStatus must record and reconcile on AgyDisplay");
+        assert_eq!(reconciled.owner, Some(owner));
+        assert_eq!(reconciled.state, Some(AgyTurnStatus::Working));
+
+        // 3. [B2] AgyQuery runs register_fn AND emit_fn off core.inner lock, emits exact
+        //    AgyQueryIdentity, and leaves a claimable pending query on AgyDisplay!
+        let core_for_reg = Arc::clone(&core);
+        let reg_called = Arc::new(AtomicBool::new(false));
+        let reg_flag = Arc::clone(&reg_called);
+        on_agy_query_with(
+            &core,
+            &host_id,
+            &hs,
+            AgyWireQuery {
+                query_id: "q-1".into(),
+                candidate_pid: owner.pid,
+                candidate_started_at: owner.started_at,
+                candidate_exe: None,
+                host_seq: 11,
+                age_ms: 1,
+            },
+            move |agy_slot, q, fg| {
+                assert!(
+                    core_for_reg.inner.try_lock().is_some(),
+                    "register_hosted_query must execute off core.inner lock"
+                );
+                assert!(
+                    fg.is_real_pty_fd(),
+                    "AgyQuery must receive real PTY FgDetectFd"
+                );
+                reg_flag.store(true, SeqCst);
+                let mut filter = AgyOscFilter::default();
+                let candidate_owner = InstanceIdentity {
+                    pid: q.candidate_pid,
+                    started_at: q.candidate_started_at,
+                };
+                let _ = filter.strip(b"\x1b]7501;?\x07", || Some(candidate_owner));
+                let origin = filter
+                    .take_query()
+                    .expect("strip must capture query origin");
+                agy_slot.lock().register_query(origin)
+            },
+        );
+        assert!(reg_called.load(SeqCst));
+        let emitted_q = agy_events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e.kind == "agy_query")
+            .cloned()
+            .expect("AgyQuery must emit agy_query HostedUiEvent");
+        assert_eq!(emitted_q.session_id, "gui-ev-agy");
+        let q_id = emitted_q
+            .agy_query
+            .expect("agy_query event must carry AgyQueryIdentity");
+        assert_eq!(q_id.generation, owner.generation());
+        assert!(
+            agy.lock().claim_query(&q_id).is_some(),
+            "emitted AgyQueryIdentity must match claimable pending query on AgyDisplay"
+        );
+
+        // 4. [B4] Stale SessionExited for same pane_id with wrong host_id OR wrong host_session_id
+        //    must NOT disturb the live replacement pane!
+        let stale_hs = HostSessionId::parse("hs-stale-old").unwrap();
+        let stale_host = HostId::parse("h-stale-old").unwrap();
+        handle_host_event(
+            &weak_core,
+            host_id.clone(),
+            HostEvent::SessionExited {
+                host_session_id: stale_hs,
+                pane_id: pane_id.clone(),
+                exit_code: Some(0),
+            },
+        );
+        handle_host_event(
+            &weak_core,
+            stale_host,
+            HostEvent::SessionExited {
+                host_session_id: hs.clone(),
+                pane_id: pane_id.clone(),
+                exit_code: Some(0),
+            },
+        );
+        assert!(
+            alive.load(SeqCst),
+            "stale SessionExited must not kill live pane"
+        );
+        assert!(core.inner.lock().panes.contains_key(&pane_id));
+        assert_eq!(
+            core.inner
+                .lock()
+                .boot_agents
+                .get("pane-ev-live")
+                .map(String::as_str),
+            Some("claude")
+        );
+        assert!(lookup_hosted_scrollback(&log_path, Some("owner-ev")).is_some());
+        assert!(core.inner.lock().gui_to_pane.contains_key("gui-ev-agy"));
+        assert!(!agy_events.lock().unwrap().iter().any(|e| e.kind == "eof"));
+
+        // 5. Real shell exit emits matching SessionExited via live HostConn -> marks alive=false,
+        //    retires scrollback, records exited_sessions, removes boot_agents, drains EOF.
+        let writer = make_hosted_writer(
+            &core.manager,
+            host_id.clone(),
+            hs.clone(),
+            Arc::clone(&alive),
+        );
+        writer.lock().write_all(b"exit 0\n").unwrap();
+        assert!(wait_until(Duration::from_secs(3), || {
+            !alive.load(SeqCst) && agy_events.lock().unwrap().iter().any(|e| e.kind == "eof")
+        }));
+        assert!(lookup_hosted_scrollback(&log_path, Some("owner-ev")).is_none());
+        assert!(core
+            .inner
+            .lock()
+            .exited_sessions
+            .contains(&(host_id.clone(), hs.clone())));
+        assert!(!core.inner.lock().boot_agents.contains_key("pane-ev-live"));
+        assert!(!rt.note_credit_released("gui-ev-agy", 1, 16));
+
+        let mgr_shutdown = Arc::clone(&core.manager);
+        drop(core);
+        drop(rt);
+        mgr_shutdown.connect_existing_and_ensure_primary().unwrap();
+        let _ = mgr_shutdown.shutdown_all(1500);
+        assert!(wait_until(Duration::from_secs(3), || host.is_finished()));
+        host.join();
+    }
+
+    #[test]
+    fn overflow_detach_deterministically_sends_once_for_current_gen_and_skips_superseded_gen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = PtyHostPaths {
+            control_dir: tmp.path().join("ctrl-gen"),
+            runtime_dir: tmp.path().join("rt-gen"),
+            terminal_dir: tmp.path().join("term-gen"),
+        };
+        let host_id = HostId::parse("h-gen").unwrap();
+        let sha = "5".repeat(64);
+        let detach_calls = Arc::new(AtomicUsize::new(0));
+        let credit_calls = Arc::new(AtomicUsize::new(0));
+        let srv = spawn_mock_host(
+            &paths,
+            &host_id,
+            &sha,
+            Arc::clone(&detach_calls),
+            Arc::clone(&credit_calls),
+        );
+
+        let rt = HostedRuntime::new_enabled(
+            paths.clone(),
+            Some(PtyHostArtifact {
+                source_path: PathBuf::from("/unused"),
+                sha256: sha,
+                version: "1.2.0".into(),
+            }),
+            "4.0.0".into(),
+        );
+        let core = Arc::clone(rt.core.as_ref().unwrap());
+        let weak_core = Arc::downgrade(&core);
+        core.manager.connect_existing_and_ensure_primary().unwrap();
+
+        let pane_id = PaneId::parse("pane-gen").unwrap();
+        let hs = HostSessionId::parse("hs-gen").unwrap();
+        let rpc_lock = Arc::new(PlMutex::new(()));
+        let alive = Arc::new(AtomicBool::new(true));
+        let make_tiny_ui = |sid: &str| {
+            let tiny_ledger = Arc::new(ParserCreditLedger::new(CreditBudgets {
+                per_session_bytes: 16,
+                per_session_frames: 1,
+                global_bytes: 16,
+                global_frames: 1,
+            }));
+            HostedUiDispatcher::spawn_with_bound(
+                sid.into(),
+                0,
+                1,
+                tiny_ledger,
+                Arc::new(|_| Ok(())),
+            )
+            .unwrap()
+        };
+        let tok1 = Arc::new(PlMutex::new(true));
+        {
+            let mut g = core.inner.lock();
+            g.session_to_pane
+                .insert((host_id.clone(), hs.clone()), pane_id.clone());
+            g.gui_to_pane.insert(
+                "gui-gen-1".into(),
+                (
+                    pane_id.clone(),
+                    host_id.clone(),
+                    hs.clone(),
+                    Arc::clone(&tok1),
+                ),
+            );
+            g.panes.insert(
+                pane_id.clone(),
+                HostedPaneState {
+                    pane_id: pane_id.clone(),
+                    host_id: host_id.clone(),
+                    host_session_id: hs.clone(),
+                    log_path: paths.terminal_dir.join("pane-gen.log"),
+                    owner_id: "owner-gen".into(),
+                    domain: kaya_core::pty::PaneWriteDomain::new(),
+                    writer: Arc::new(PlMutex::new(Box::new(std::io::sink()))),
+                    shell_pid: None,
+                    alive: Arc::clone(&alive),
+                    master: HostPtyMaster::new(80, 24),
+                    agy_display: Arc::new(PlMutex::new(AgyDisplay::default())),
+                    history_entry: Arc::new(std::sync::Mutex::new(TerminalHistoryEntry::new(
+                        alive,
+                    ))),
+                    history_seq: Arc::new(PlMutex::new(0)),
+                    fg_fd: None,
+                    scrollback_enabled: Arc::new(AtomicBool::new(true)),
+                    ui_rpc_lock: Arc::clone(&rpc_lock),
+                    ui_gen: 1,
+                    attaching_ui: false,
+                    pre_ui_buf: VecDeque::new(),
+                    pre_ui_buf_bytes: 0,
+                    pre_ui_overflowed: false,
+                    ui: Some(make_tiny_ui("gui-gen-1")),
+                    ui_emit_fn: None,
+                    ui_credit_active: Some(tok1),
+                },
+            );
+        }
+
+        // Case A: unchanged ui_gen -> 0 RPCs while ui_rpc_lock held, then EXACTLY 1 DetachUi RPC!
+        let rpc_guard = rpc_lock.lock();
+        for seq in 1..=80u64 {
+            handle_host_event(
+                &weak_core,
+                host_id.clone(),
+                HostEvent::OutputChunk {
+                    host_session_id: hs.clone(),
+                    host_seq: seq,
+                    data: vec![b'Z'; 32],
+                    offset: ScrollbackOffset::default(),
+                },
+            );
+            if core.inner.lock().panes.get(&pane_id).unwrap().ui.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(core.inner.lock().panes.get(&pane_id).unwrap().ui.is_none());
+        assert_eq!(detach_calls.load(SeqCst), 0);
+        assert_eq!(core.overflow_detach_done.load(SeqCst), 0);
+        drop(rpc_guard);
+        assert!(wait_until(Duration::from_secs(3), || {
+            core.overflow_detach_done.load(SeqCst) == 1
+        }));
+        assert_eq!(
+            detach_calls.load(SeqCst),
+            1,
+            "unchanged generation must dispatch exactly one DetachUi RPC"
+        );
+
+        // Case B: superseded ui_gen -> worker finishes (done == 2) and sends 0 additional RPCs!
+        let tok2 = Arc::new(PlMutex::new(true));
+        {
+            let mut g = core.inner.lock();
+            g.gui_to_pane.insert(
+                "gui-gen-2".into(),
+                (
+                    pane_id.clone(),
+                    host_id.clone(),
+                    hs.clone(),
+                    Arc::clone(&tok2),
+                ),
+            );
+            let p = g.panes.get_mut(&pane_id).unwrap();
+            p.ui = Some(make_tiny_ui("gui-gen-2"));
+            p.ui_credit_active = Some(tok2);
+        }
+        let rpc_guard = rpc_lock.lock();
+        for seq in 81..=160u64 {
+            handle_host_event(
+                &weak_core,
+                host_id.clone(),
+                HostEvent::OutputChunk {
+                    host_session_id: hs.clone(),
+                    host_seq: seq,
+                    data: vec![b'Y'; 32],
+                    offset: ScrollbackOffset::default(),
+                },
+            );
+            if core.inner.lock().panes.get(&pane_id).unwrap().ui.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(core.inner.lock().panes.get(&pane_id).unwrap().ui.is_none());
+        assert_eq!(core.overflow_detach_done.load(SeqCst), 1);
+        core.inner.lock().panes.get_mut(&pane_id).unwrap().ui_gen += 1;
+        drop(rpc_guard);
+        assert!(wait_until(Duration::from_secs(3), || {
+            core.overflow_detach_done.load(SeqCst) == 2
+        }));
+        assert_eq!(
+            detach_calls.load(SeqCst),
+            1,
+            "superseded generation must NOT send a stale DetachUi RPC"
+        );
+
+        drop(core);
+        drop(rt);
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn late_ack_paused_before_token_lock_cannot_resurrect_cancelled_credits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = PtyHostPaths {
+            control_dir: tmp.path().join("ctrl-b1"),
+            runtime_dir: tmp.path().join("rt-b1"),
+            terminal_dir: tmp.path().join("term-b1"),
+        };
+        let host_id = HostId::parse("h-b1").unwrap();
+        let sha = "6".repeat(64);
+        let detach_calls = Arc::new(AtomicUsize::new(0));
+        let credit_calls = Arc::new(AtomicUsize::new(0));
+        let srv = spawn_mock_host(
+            &paths,
+            &host_id,
+            &sha,
+            Arc::clone(&detach_calls),
+            Arc::clone(&credit_calls),
+        );
+
+        let rt = HostedRuntime::new_enabled(
+            paths.clone(),
+            Some(PtyHostArtifact {
+                source_path: PathBuf::from("/unused"),
+                sha256: sha,
+                version: "1.2.0".into(),
+            }),
+            "4.0.0".into(),
+        );
+        let core = Arc::clone(rt.core.as_ref().unwrap());
+        let weak_core = Arc::downgrade(&core);
+        core.manager.connect_existing_and_ensure_primary().unwrap();
+
+        let pane_id = PaneId::parse("pane-b1").unwrap();
+        let hs = HostSessionId::parse("hs-b1").unwrap();
+        let alive = Arc::new(AtomicBool::new(true));
+        let tok = Arc::new(PlMutex::new(true));
+        let ui = HostedUiDispatcher::spawn(
+            "gui-b1".into(),
+            0,
+            Arc::new(ParserCreditLedger::production()),
+            Arc::new(|_| Ok(())),
+        )
+        .unwrap();
+        {
+            let mut g = core.inner.lock();
+            g.session_to_pane
+                .insert((host_id.clone(), hs.clone()), pane_id.clone());
+            g.gui_to_pane.insert(
+                "gui-b1".into(),
+                (
+                    pane_id.clone(),
+                    host_id.clone(),
+                    hs.clone(),
+                    Arc::clone(&tok),
+                ),
+            );
+            g.panes.insert(
+                pane_id.clone(),
+                HostedPaneState {
+                    pane_id: pane_id.clone(),
+                    host_id: host_id.clone(),
+                    host_session_id: hs.clone(),
+                    log_path: paths.terminal_dir.join("pane-b1.log"),
+                    owner_id: "owner-b1".into(),
+                    domain: kaya_core::pty::PaneWriteDomain::new(),
+                    writer: Arc::new(PlMutex::new(Box::new(std::io::sink()))),
+                    shell_pid: None,
+                    alive: Arc::clone(&alive),
+                    master: HostPtyMaster::new(80, 24),
+                    agy_display: Arc::new(PlMutex::new(AgyDisplay::default())),
+                    history_entry: Arc::new(std::sync::Mutex::new(TerminalHistoryEntry::new(
+                        alive,
+                    ))),
+                    history_seq: Arc::new(PlMutex::new(0)),
+                    fg_fd: None,
+                    scrollback_enabled: Arc::new(AtomicBool::new(true)),
+                    ui_rpc_lock: Arc::new(PlMutex::new(())),
+                    ui_gen: 1,
+                    attaching_ui: false,
+                    pre_ui_buf: VecDeque::new(),
+                    pre_ui_buf_bytes: 0,
+                    pre_ui_overflowed: false,
+                    ui: Some(ui),
+                    ui_emit_fn: None,
+                    ui_credit_active: Some(tok),
+                },
+            );
+        }
+
+        // Pause ACK thread AFTER resolving gui_to_pane and BEFORE locking token.
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        struct Release(Arc<(Mutex<(bool, bool)>, Condvar)>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let mut st = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+                st.1 = true;
+                self.0 .1.notify_all();
+            }
+        }
+        let g_ack = Arc::clone(&gate);
+        let c_ack = Arc::clone(&core);
+        let ack_thread = std::thread::spawn(move || {
+            note_credit_released_with_hook(&c_ack, "gui-b1", 4, 256, || {
+                let mut st = g_ack.0.lock().unwrap_or_else(|e| e.into_inner());
+                st.0 = true;
+                g_ack.1.notify_all();
+                let dl = Instant::now() + Duration::from_secs(5);
+                while !st.1 {
+                    let rem = dl.saturating_duration_since(Instant::now());
+                    if rem.is_zero() {
+                        break;
+                    }
+                    st = g_ack
+                        .1
+                        .wait_timeout(st, rem)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+            })
+        });
+        let _rel = Release(Arc::clone(&gate));
+        {
+            let mut st = gate.0.lock().unwrap();
+            let dl = Instant::now() + Duration::from_secs(3);
+            while !st.0 {
+                let rem = dl.saturating_duration_since(Instant::now());
+                assert!(!rem.is_zero(), "ACK thread never paused at barrier");
+                st = gate.1.wait_timeout(st, rem).unwrap().0;
+            }
+        }
+
+        // Retire session via SessionExited (removes gui_to_pane, flips token=false, cancels credits).
+        handle_host_event(
+            &weak_core,
+            host_id,
+            HostEvent::SessionExited {
+                host_session_id: hs,
+                pane_id,
+                exit_code: Some(0),
+            },
+        );
+
+        // Release late ACK thread -> must return false and send ZERO FlowCredit RPCs!
+        {
+            let mut st = gate.0.lock().unwrap();
+            st.1 = true;
+            gate.1.notify_all();
+        }
+        assert!(
+            !ack_thread.join().unwrap(),
+            "late ACK must fail after attachment token was retired"
+        );
+        core.credit_sender.shutdown();
+        assert_eq!(
+            credit_calls.load(SeqCst),
+            0,
+            "late ACK must NOT resurrect cancelled FlowCredit RPCs"
+        );
+
+        drop(core);
+        drop(rt);
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn session_exited_parks_credit_blocked_tail_in_draining_until_ack_or_shutdown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = PtyHostPaths {
+            control_dir: tmp.path().join("ctrl-dr"),
+            runtime_dir: tmp.path().join("rt-dr"),
+            terminal_dir: tmp.path().join("term-dr"),
+        };
+        let rt = HostedRuntime::new_enabled(paths.clone(), None, "4.0.0".into());
+        let core = Arc::clone(rt.core.as_ref().unwrap());
+        let weak_core = Arc::downgrade(&core);
+        let host_id = HostId::parse("h-dr").unwrap();
+
+        let make_blocked_pane = |pane_name: &str, hs_name: &str, gui_sid: &str| {
+            let ledger = Arc::new(ParserCreditLedger::new(CreditBudgets {
+                per_session_bytes: 32,
+                per_session_frames: 1,
+                global_bytes: 64,
+                global_frames: 2,
+            }));
+            let events: Arc<Mutex<Vec<HostedUiEvent>>> = Arc::new(Mutex::new(Vec::new()));
+            let ev_cb = Arc::clone(&events);
+            let ui = HostedUiDispatcher::spawn(
+                gui_sid.into(),
+                0,
+                Arc::clone(&ledger),
+                Arc::new(move |ev| {
+                    ev_cb.lock().unwrap().push(ev);
+                    Ok(())
+                }),
+            )
+            .unwrap();
+            let _ = ledger.reset(gui_sid, "c1");
+            let pane_id = PaneId::parse(pane_name).unwrap();
+            let hs = HostSessionId::parse(hs_name).unwrap();
+            let alive = Arc::new(AtomicBool::new(true));
+            let tok = Arc::new(PlMutex::new(true));
+            // Push frame 1 (emits, consumes the sole frame budget) and frame 2 (blocks in reserve).
+            assert!(ui.push_output(1, b"FRAME_ONE".to_vec()));
+            assert!(wait_until(Duration::from_secs(3), || {
+                events.lock().unwrap().iter().any(|e| e.kind == "stdout")
+            }));
+            assert!(ui.push_output(2, b"FRAME_TWO".to_vec()));
+            assert!(
+                ledger.wait_for_reserve_waits(1, Duration::from_secs(3)),
+                "frame 2 must deterministically block inside ParserCreditLedger::reserve"
+            );
+            {
+                let mut g = core.inner.lock();
+                g.session_to_pane
+                    .insert((host_id.clone(), hs.clone()), pane_id.clone());
+                g.gui_to_pane.insert(
+                    gui_sid.into(),
+                    (
+                        pane_id.clone(),
+                        host_id.clone(),
+                        hs.clone(),
+                        Arc::clone(&tok),
+                    ),
+                );
+                g.panes.insert(
+                    pane_id.clone(),
+                    HostedPaneState {
+                        pane_id: pane_id.clone(),
+                        host_id: host_id.clone(),
+                        host_session_id: hs.clone(),
+                        log_path: paths.terminal_dir.join(format!("{pane_name}.log")),
+                        owner_id: format!("owner-{pane_name}"),
+                        domain: kaya_core::pty::PaneWriteDomain::new(),
+                        writer: Arc::new(PlMutex::new(Box::new(std::io::sink()))),
+                        shell_pid: None,
+                        alive: Arc::clone(&alive),
+                        master: HostPtyMaster::new(80, 24),
+                        agy_display: Arc::new(PlMutex::new(AgyDisplay::default())),
+                        history_entry: Arc::new(std::sync::Mutex::new(TerminalHistoryEntry::new(
+                            alive,
+                        ))),
+                        history_seq: Arc::new(PlMutex::new(0)),
+                        fg_fd: None,
+                        scrollback_enabled: Arc::new(AtomicBool::new(true)),
+                        ui_rpc_lock: Arc::new(PlMutex::new(())),
+                        ui_gen: 1,
+                        attaching_ui: false,
+                        pre_ui_buf: VecDeque::new(),
+                        pre_ui_buf_bytes: 0,
+                        pre_ui_overflowed: false,
+                        ui: Some(ui),
+                        ui_emit_fn: None,
+                        ui_credit_active: Some(tok),
+                    },
+                );
+            }
+            (pane_id, hs, ledger, events)
+        };
+
+        // Path 1: credit-blocked tail stays in `draining` after SessionExited until ACK releases credit.
+        let (p1, hs1, ledger1, ev1) = make_blocked_pane("pane-dr-ack", "hs-dr-ack", "gui-dr-ack");
+        handle_host_event(
+            &weak_core,
+            host_id.clone(),
+            HostEvent::SessionExited {
+                host_session_id: hs1,
+                pane_id: p1,
+                exit_code: Some(0),
+            },
+        );
+        {
+            let g = core.inner.lock();
+            let h = g
+                .draining
+                .get("gui-dr-ack")
+                .expect("blocked EOF dispatcher must stay parked in draining");
+            assert!(!h.is_finished());
+        }
+        assert!(
+            !ev1.lock().unwrap().iter().any(|e| e.kind == "eof"),
+            "eof must wait until blocked tail frame is acknowledged"
+        );
+        // Acknowledge frame 1 -> frame 2 flushes -> eof emits -> drain finishes!
+        let first = ev1.lock().unwrap()[0].clone();
+        let seq1: u64 = first.seq.unwrap().parse().unwrap();
+        let raw1: u64 = first.raw_bytes.unwrap().parse().unwrap();
+        let receipt = ledger1
+            .ack(
+                "gui-dr-ack",
+                "c1",
+                &[AckRange {
+                    start_seq: seq1,
+                    end_seq: seq1,
+                    raw_bytes: raw1,
+                }],
+            )
+            .unwrap();
+        assert_eq!(receipt.released_frames, 1);
+        assert!(wait_until(Duration::from_secs(3), || {
+            ev1.lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e.kind == "stdout")
+                .count()
+                == 2
+                && ev1.lock().unwrap().iter().any(|e| e.kind == "eof")
+        }));
+        assert!(wait_until(Duration::from_secs(3), || {
+            core.inner
+                .lock()
+                .draining
+                .get("gui-dr-ack")
+                .is_some_and(|h| h.is_finished())
+        }));
+
+        // Path 2: unacknowledged credit-blocked tail stays in draining and is cancelled cleanly on drop!
+        let (p2, hs2, ledger2, ev2) =
+            make_blocked_pane("pane-dr-cancel", "hs-dr-cancel", "gui-dr-cancel");
+        handle_host_event(
+            &weak_core,
+            host_id,
+            HostEvent::SessionExited {
+                host_session_id: hs2,
+                pane_id: p2,
+                exit_code: Some(0),
+            },
+        );
+        {
+            let g = core.inner.lock();
+            // Finished gui-dr-ack was pruned when second SessionExited arrived; gui-dr-cancel is parked!
+            assert!(!g.draining.contains_key("gui-dr-ack"));
+            let h2 = g
+                .draining
+                .get("gui-dr-cancel")
+                .expect("second blocked dispatcher must be parked in draining");
+            assert!(!h2.is_finished());
+        }
+        assert!(!ev2.lock().unwrap().iter().any(|e| e.kind == "eof"));
+        assert_eq!(ledger2.snapshot().global_frames, 1);
+        assert!(ledger2.snapshot().sessions.contains_key("gui-dr-cancel"));
+        let weak_ev2 = Arc::downgrade(&ev2);
+        drop(ev2);
+        assert_eq!(
+            weak_ev2.strong_count(),
+            1,
+            "blocked dispatcher thread must still be alive holding emit_fn closure"
+        );
+
+        // Dropping runtime cancels gui-dr-cancel, reclaims ledger credit, and terminates worker!
+        drop(core);
+        drop(rt);
+        assert!(
+            wait_until(Duration::from_secs(3), || weak_ev2.strong_count() == 0),
+            "blocked dispatcher worker must unblock and terminate after teardown cancellation"
+        );
+        let snap2 = ledger2.snapshot();
+        assert_eq!(snap2.global_frames, 0);
+        assert_eq!(snap2.global_bytes, 0);
+        assert!(!snap2.sessions.contains_key("gui-dr-cancel"));
+    }
+
+    #[test]
+    fn b4_stopping_and_cleared_hosts_suppress_exited_tombstones_while_still_cleaning_pane() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = PtyHostPaths {
+            control_dir: tmp.path().join("ctrl-b4ev"),
+            runtime_dir: tmp.path().join("rt-b4ev"),
+            terminal_dir: tmp.path().join("term-b4ev"),
+        };
+        let rt = HostedRuntime::new_enabled(paths.clone(), None, "4.0.0".into());
+        let core = Arc::clone(rt.core.as_ref().unwrap());
+        let weak_core = Arc::downgrade(&core);
+        let hid_stop = HostId::parse("h-b4-stop").unwrap();
+        let hid_clr = HostId::parse("h-b4-clr").unwrap();
+
+        let seed_attaching = |hid: &HostId, pname: &str, hsname: &str| {
+            let pid = PaneId::parse(pname).unwrap();
+            let hs = HostSessionId::parse(hsname).unwrap();
+            let alive = Arc::new(AtomicBool::new(true));
+            let mut g = core.inner.lock();
+            g.session_to_pane
+                .insert((hid.clone(), hs.clone()), pid.clone());
+            let mut pre = VecDeque::new();
+            pre.push_back((1u64, b"pre-ui-tail".to_vec()));
+            g.panes.insert(
+                pid.clone(),
+                HostedPaneState {
+                    pane_id: pid.clone(),
+                    host_id: hid.clone(),
+                    host_session_id: hs.clone(),
+                    log_path: paths.terminal_dir.join(format!("{pname}.log")),
+                    owner_id: format!("owner-{pname}"),
+                    domain: kaya_core::pty::PaneWriteDomain::new(),
+                    writer: Arc::new(PlMutex::new(Box::new(std::io::sink()))),
+                    shell_pid: None,
+                    alive: Arc::clone(&alive),
+                    master: HostPtyMaster::new(80, 24),
+                    agy_display: Arc::new(PlMutex::new(AgyDisplay::default())),
+                    history_entry: Arc::new(std::sync::Mutex::new(TerminalHistoryEntry::new(
+                        Arc::clone(&alive),
+                    ))),
+                    history_seq: Arc::new(PlMutex::new(0)),
+                    fg_fd: None,
+                    scrollback_enabled: Arc::new(AtomicBool::new(true)),
+                    ui_rpc_lock: Arc::new(PlMutex::new(())),
+                    ui_gen: 1,
+                    attaching_ui: true,
+                    pre_ui_buf: pre,
+                    pre_ui_buf_bytes: 11,
+                    pre_ui_overflowed: false,
+                    ui: None,
+                    ui_emit_fn: None,
+                    ui_credit_active: None,
+                },
+            );
+            (pid, hs, alive)
+        };
+
+        // Case 1: shutdown_all_active == true suppresses on_output_chunk and exited_sessions/exited_pre_ui
+        // while SessionExited still removes the pane and marks alive = false.
+        let (p1, hs1, alive1) = seed_attaching(&hid_stop, "pane-b4-stop", "hs-b4-stop");
+        core.inner.lock().shutdown_all_active = true;
+        handle_host_event(
+            &weak_core,
+            hid_stop.clone(),
+            HostEvent::OutputChunk {
+                host_session_id: hs1.clone(),
+                host_seq: 2,
+                data: b"ignored".to_vec(),
+                offset: ScrollbackOffset::default(),
+            },
+        );
+        assert_eq!(
+            core.inner.lock().panes.get(&p1).unwrap().pre_ui_buf.len(),
+            1
+        );
+        handle_host_event(
+            &weak_core,
+            hid_stop.clone(),
+            HostEvent::SessionExited {
+                host_session_id: hs1.clone(),
+                pane_id: p1.clone(),
+                exit_code: Some(0),
+            },
+        );
+        assert!(!alive1.load(SeqCst));
+        assert!(!core.inner.lock().panes.contains_key(&p1));
+        assert!(core.inner.lock().exited_sessions.is_empty());
+        assert!(core.inner.lock().exited_pre_ui.is_empty());
+        core.inner.lock().shutdown_all_active = false;
+
+        // Case 2: cleared_hosts suppresses on_output_chunk and exited_sessions/exited_pre_ui!
+        let (p2, hs2, alive2) = seed_attaching(&hid_clr, "pane-b4-clr", "hs-b4-clr");
+        core.inner.lock().record_cleared_host(hid_clr.clone());
+        handle_host_event(
+            &weak_core,
+            hid_clr.clone(),
+            HostEvent::OutputChunk {
+                host_session_id: hs2.clone(),
+                host_seq: 2,
+                data: b"ignored".to_vec(),
+                offset: ScrollbackOffset::default(),
+            },
+        );
+        assert_eq!(
+            core.inner.lock().panes.get(&p2).unwrap().pre_ui_buf.len(),
+            1
+        );
+        handle_host_event(
+            &weak_core,
+            hid_clr,
+            HostEvent::SessionExited {
+                host_session_id: hs2,
+                pane_id: p2.clone(),
+                exit_code: Some(0),
+            },
+        );
+        assert!(!alive2.load(SeqCst));
+        assert!(!core.inner.lock().panes.contains_key(&p2));
+        assert!(core.inner.lock().exited_sessions.is_empty());
+        assert!(core.inner.lock().exited_pre_ui.is_empty());
+        drop((core, rt));
+    }
+}

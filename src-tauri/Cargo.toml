@@ -1,0 +1,206 @@
+[package]
+name = "kaya"
+# version 必须与 src-tauri/tauri.conf.json::version 同步,以及顶层 package.json::version。
+# CI 在 lint-rust 任务里加了同步校验(2026-06-28 round-56 spec)。改版本三处一起改。
+version = "4.0.0-rc.2"
+description = "Kaya — The AI terminal built for AI developers"
+authors.workspace = true
+license-file.workspace = true
+repository.workspace = true
+edition = "2021"
+# build.rs 在编译期把 git commit hash + 构建时间嵌入 GIT_COMMIT / BUILD_TIME env,
+# 让运行时 `get_app_info` 命令读到真实构建信息。详见 src-tauri/build.rs。
+build = "build.rs"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "kaya_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+serde_json.workspace = true
+tauri-build = { version = "2", features = [] }
+# Windows:把 comctl32 v6 manifest 链进所有产物(含 test 二进制,
+# 修 `cargo test` 的 0xc0000139)—— 机制见 build.rs main() 顶部注释。
+# 版本与 tauri-winres 的传递依赖一致(Cargo.lock 已锁 3.0.9),不引入
+# 新版本;macOS 构建只是多编译一个小 build-dep,不影响产物。
+embed-resource = "3"
+
+[dependencies]
+tauri = { version = "2", features = ["image-png"] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# M-perf-1(v2.1.10 review 修复):shell:output 事件的 data 字段从 Vec<u8>
+# (JSON 数字数组,热路径 ~3.5x 膨胀)改为 base64 字符串(1.33x)。
+# 0.22 已在依赖图(传递依赖,Cargo.lock 锁定 0.22.1),这里只是提升为直接依赖。
+base64 = "0.22"
+# Read ~/.kaya/config.toml so `kaya config set run_shell.timeout_secs 30`
+# propagates to the desktop app's RunShellTool. Without this dep, the Tauri
+# setup() hardcoded the defaults and silently ignored any CLI-side config
+# changes — see round-7 review (Angle C finding #4).
+toml = "0.8"
+tokio = { version = "1", features = ["full"] }
+futures = "0.3"
+# TauriAgentActionStarter(agents_tauri.rs)实现 kaya-core 的
+# AgentActionStarter async trait(2026-08-21 agent_manage 工具);
+# channel_tauri.rs F3② 测试自造 LLMClient 替身也用同款宏。
+async-trait.workspace = true
+portable-pty = "0.9"
+parking_lot = "0.12"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+kaya-core = { path = "../crates/kaya-core" }
+kaya-pty-protocol = { path = "../crates/kaya-pty-protocol" }
+anyhow.workspace = true
+# validate_dir 的写检测改用 access(2)(workspace 已有依赖,kaya-core 同款用法)。
+libc = { workspace = true }
+# Locale detection: LocaleProvider 调用 detect_system_locale 在 boot 时
+# 拿 OS locale,fallback "zh-CN" 由前端 mapSystemLocale 决定。
+sys-locale = "0.3"
+# Round-130 (kaya 登录/订阅接入): yunhouai.com OAuth/订阅接入
+# 用 keyring crate 存 access/refresh token 到 OS keychain
+# (macOS Keychain / Windows DPAPI / Linux Secret Service).
+# 原计划用 tauri-plugin-stronghold@2 但 v2 还没发布,
+# 改用更轻的 keyring crate(直接走 OS API).
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "vendored"] }
+# Round-137: deep-link fragment 解析(url::Url / form_urlencoded)
+url = "2"
+# Round-137: OS scheme 唤起(kaya://auth/wechat-callback)。
+# 前端不调 deep-link JS API(纯 Rust 侧处理),所以不加 npm 包、
+# 不加 capabilities 权限 —— capabilities tripwire 仍锁 5 条。
+tauri-plugin-deep-link = "2.4"
+# Round-137 review 修复:Windows/Linux 上 scheme 唤起默认会新起进程,
+# 两进程共享 keychain 并发打严格 rotation 的 /auth/refresh,第二个请求
+# 被判重放 → 服务端 RevokeFamilyByUserApp 把整个 family 踢下线。
+# single-instance 让第二进程把 argv(含 kaya:// URL)转发给已运行实例后
+# 退出。macOS 上同样生效(2.4.3:插件 connect /tmp/{identifier}_si.sock,
+# 命中已运行实例即 exit(0) 静默退出,round-2 review 修正 —— 不是 no-op):
+# prod 在跑时 plain `tauri dev`(同 identifier com.kaya)的第二进程会
+# 静默退出;`tauri:dev`(com.kaya.dev)socket 不同,互不影响。
+tauri-plugin-single-instance = "2"
+# 2026-10-01 一键更新(下载+原地替换 .app,不经 dmg):官方 updater 插件,
+# 只用 Rust API(UpdaterExt),不加 npm 包 / capabilities 权限 —— 前端经自有
+# 命令 updater_install.rs 调用,保住 capabilities 5 条 tripwire。签名密钥:
+# pubkey 嵌 tauri.*.conf.json,私钥走 CI secrets(TAURI_SIGNING_PRIVATE_KEY)。
+tauri-plugin-updater = "2"
+# 2026-11-26 预发布更新通道:闭集版本解析与严格 SemVer 2.0 比较。
+# 根 Cargo.lock 已锁定传递依赖 1.0.28,提升为直接依赖,不引入新版本。
+semver = "1"
+# Round-137 review 修复:fragment 去重持久化的指纹哈希 —— 已消费
+# fragment 只存 SHA-256 指纹,不落 token 原文(与
+# redact_deep_link_for_log 同一脱敏原则)。
+sha2 = "0.10"
+# 2026-10-25 云端用量上传(Task 2):上传同步的文件锁,防同机两个 kaya
+# 进程并发跑同一轮同步(锁范围覆盖「锁内重读 → 聚合 → 全部网络 → 写
+# 游标」)。版本与 workspace 已有传递依赖(rustyline 拉的 fd-lock 4.0.4)
+# 一致,不新增版本。锁只是协作闸,不是防恶意写入的机制。
+fd-lock = "4.0.4"
+# auth_start_wechat 拼 redirect_uri query 参数
+urlencoding = "2"
+# Round-137: 调账号服务端 /auth/refresh(rotation)+ /auth/logout(撤销)
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "socks"] }
+reqwest_13 = { package = "reqwest", version = "0.13", default-features = false, features = ["rustls", "json", "stream", "socks"] }
+# 2026-08-22 IM channel fix:飞书 WS(open-lark → tokio-tungstenite)用裸
+# ClientConfig::builder() 触发 rustls 进程级 provider 自动选择;依赖图里
+# reqwest(ring)与 rig-core/quinn(aws-lc-rs)把两 provider 特性同时打开,
+# rustls 歧义时拒绝自动选 → 直接 panic。run() 启动期显式 install_default()
+# ring provider(lib.rs 顶部注释),这里只为拿到该 API。
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# 2026-08-22 IM channel 排障:open-lark WS 帧日志走 log facade,
+# init_open_lark_logger(lib.rs)需要 log 本体(已在依赖图,零新增成本)。
+log = "0.4"
+
+# 2026-11-10 桌面全链路验收(Task 1,设计 §5.1):dev-only 嵌入式
+# WebDriver(官方 tauri-plugin-wdio-webdriver 1.5.1),optional,只由
+# isolated-test 启用;插件 permissions/default.toml 为空 —— 零 IPC 权限,
+# capabilities 五条 tripwire 不受影响。动态端口由 supervisor 经
+# TAURI_WEBDRIVER_PORT 交接,禁止插件默认 4445。不使用 tauri-plugin-wdio
+# / @wdio/tauri-plugin / withGlobalTauri。
+tauri-plugin-wdio-webdriver = { version = "1.5.1", optional = true }
+
+# objc2 栈手动调 NSApp.setApplicationIconImage —— Tauri 2 dev 模式
+# `WebviewWindow::set_icon` 只设窗口标题栏 icon,不设 Dock app icon。
+# Tauri 内部 RuntimeRunEvent::Ready 路径已经会调 setApplicationIconImage,
+# 但依赖 `app_handle.manager.app_icon: Option<Vec<u8>>` 在 dev 模式
+# 偶尔是 None(路径/embed 失败),结果 Dock 显示 NSApp 默认 placeholder。
+# 这里 include_bytes! 把 icon.png 编进 binary,启动时强制设,Dock
+# dev 也显示真 icon。Build 模式无害:已嵌入 Resources/icon.icns,
+# 设第二次是 no-op。macOS-only(Windows 移植 2026-08-24:改为 target-specific
+# 依赖,Windows/Linux 不编译 objc2 栈;lib.rs 调用点已同步 cfg 包裹)。
+[target.'cfg(target_os = "macos")'.dependencies]
+# 核验官方 npm 发行包的 ECDSA 签名，复用 rustls 已锁定的版本。
+ring = "0.17"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+# NSUserDefaults: 注册 ApplePressAndHoldEnabled=false,关掉 vim hjkl
+# 长按时 macOS press-and-hold 的重音弹窗(见 lib.rs disable_press_and_hold)。
+objc2-foundation = { version = "0.3", features = [
+    "NSUserDefaults",
+    "NSDictionary",
+    "NSString",
+] }
+
+# 2026-10-10 fullscreen_watchdog Windows 移植:经 with_webview 拿 WebView2
+# controller 校验/纠正 bounds(全屏/最大化底部裁切自愈)。两个版本都与
+# wry 0.55 / tauri 2.11 的传递依赖一致(Cargo.lock 已锁 webview2-com 0.38.2 /
+# windows 0.61.3),不引入新版本;macOS/Linux 构建不编译。
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.38"
+windows = { version = "0.61", features = ["Win32_Foundation"] }
+
+[dev-dependencies]
+# pty.rs 测试用真实 channel + thread,不用 tokio-test
+# audit.rs 的 #[tokio::test] 用 tempfile 隔离 fs 副作用,避免污染用户 ~/.kaya
+tempfile = "3"
+# app_info.rs::tests 用 tauri::test::mock_app() 构造 AppHandle<MockRuntime>,
+# 这要求打开 `test` feature。生产 build 不带这个 feature(默认 features = [])。
+tauri = { version = "2", features = ["test"] }
+# fix round-2 M-4①:飞书 provision 轮询循环壳的
+# #[tokio::test(start_paused = true)] 用 —— 虚拟时钟让 deadline 到期
+# / 代际失配路径可确定性测试。Dev-only,不影响生产 build。
+tokio = { version = "1", features = ["test-util"] }
+# 终评 C1(2026-08-22):build_mirror_sink 的跨层集成测试要把镜像 sink
+# 接到真实 FeishuTransport(代次守卫在 kaya-core 内部),观察点
+# chat_state 经 test-helpers feature 暴露;wiremock 假飞书 open API
+# (token / 发卡片 / PATCH),与 kaya-core dev-deps 同版本。Dev-only。
+# test-helpers: feishu 代次守卫观察点;qualification: Codex P0 live 资格入口
+# (kaya-core test-only 模块,仅测试目标启用)。
+kaya-core = { path = "../crates/kaya-core", features = ["test-helpers", "qualification"] }
+wiremock = "0.6"
+# 2026-10-30 最终评审 IMPORTANT 7:真机验收套件(agent_runtime::live)
+# 用 vt100 渲染真实 TUI 的屏幕帧 —— 与 kaya-core 同一版本(0.16)。
+# Dev-only,不影响生产 build。
+vt100 = "0.16"
+
+# round-115 regression tests use `nix::sys::termios::LocalFlags` to
+# query kernel c_lflag via portable-pty's get_termios() accessor.
+# nix is also a transitive dep of portable-pty, but cargo doesn't
+# expose transitive deps to test code — declare it explicitly here.
+# (Note: `configure_pty_no_echo` is retained in kaya_core for its
+# kernel-c_lflag contract tests but is no longer called in production
+# as of round-115.) Dev-only.
+# Windows 移植 Phase 0(2026-08-24):nix 是 unix-only,移为 target-specific;
+# 对应测试函数(pty_tauri.rs round-115 回归)已 #[cfg(unix)]。
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.28", features = ["term"] }
+kaya-pty-host = { path = "../crates/kaya-pty-host" }
+
+# Round-130: mock-auth feature gate.
+# 默认 OFF —— release build 强制走 yunhouai.com 真接口。
+# 开启方式（仅 dev / dogfood 阶段，yunhouai.com 接口契约未 ready 时）：
+#   cargo build --features mock-auth
+# 真接口契约 ready 后删这个 feature。
+[features]
+default = []
+mock-auth = []
+# 隔离验收:包含 mock-auth;内存 secret 后端仅在完整身份闸下启用。
+isolated-test = ["mock-auth", "dep:tauri-plugin-wdio-webdriver", "kaya-core/isolated-test"]
+
+[[example]]
+name = "codex-exit-reclaim"
+required-features = ["isolated-test"]

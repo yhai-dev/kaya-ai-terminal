@@ -1,0 +1,218 @@
+newOverviewTab:
+  projectMode: 项目终端
+  shellMode: 独立终端
+  project: 项目
+  noAgent: 不启动 Agent
+  inherit: 沿用当前目录 {{dir}}，不启动 Agent。
+  taskTitle: 任务名称（可选）
+  tabTitle: Tab 名称（可选）
+  create: 创建 Tab
+  launch: 创建并启动
+  busy: 已有启动请求在处理中，请稍后重试。
+launch:
+  not_installed: 未检测到安装。可前往 Agent 管理安装。
+  not_on_runtime_path: 当前终端 PATH 找不到启动命令。请检查终端环境或命令别名。
+  unknown: 无法确认启动条件。请检查环境，或在终端手动启动。
+toast:
+  dismiss: 关闭
+persistQuotaExceeded: 本地存储已满,对话状态保存失败。点顶部「+」开新会话即可释放空间——历史对话仍完整保存在 ~/.kaya 审计日志中,不会丢失。
+ok: 确定
+cancel: 取消
+newSession: 新对话
+settings: 设置
+shellStartFailed: 启动 shell 失败:{{message}}
+reconnectFailed: 重连失败:{{error}}
+dragToResize: 拖拽调整宽度
+starting: 启动中…
+startingZsh: 正在启动 zsh…
+focus: 聚焦
+exitFocus: 退出聚焦
+chatRail:
+  hide: 收起 Chat 面板
+  show: 展开 Chat 面板
+menu: 菜单
+docs: 产品文档
+tabs:
+  newTab: 新建 Tab
+  closeTab: 关闭 Tab
+  confirmClose: 确定要关闭 Tab "{{title}}" 吗?
+  confirmCloseWithProcess: Tab "{{title}}" 有正在运行的进程,确定关闭?
+  confirmClosePane: 确定要关闭窗格 "{{title}}" 吗?当前 Tab 还有其他窗格,不会被关闭。
+  confirmClosePaneWithProcess: 窗格 "{{title}}" 有正在运行的进程,确定关闭?当前 Tab 还有其他窗格,不会被关闭。
+  dead: 已断开
+  listLabel: 终端标签页
+  renameHint: 双击重命名
+  renameDuplicate: 已存在名为「{{name}}」的 Tab
+app:
+  confirmClose: 确定要退出 kaya 吗?正在运行的任务将被中断。
+  confirmCloseHosted: 确定要退出 kaya 吗？当前有 {{count}} 个终端将在后台保持运行，下次打开时自动恢复。如需同时结束，请使用「退出并结束所有终端」(⌥⌘Q)。
+  confirmQuitStopAll: 确定要退出 kaya 并结束全部 {{count}} 个后台终端进程吗？所有正在运行的终端程序与 Agent 将被终止。
+  confirmQuitStopAllEmpty: 确定要退出 kaya 并结束所有后台终端吗？
+  quitStopAllFailed: 未能结束全部后台终端，已取消退出，请重试。
+taskPanel:
+  open: 打开任务清单
+  close: 关闭任务清单
+  title: 任务清单
+  count: '{{count}} 项'
+  addPlaceholder: 添加任务，回车确认
+  empty: 暂无任务。点击上方输入框添加，或在对话中说「提炼任务」。
+  editLabel: 编辑任务
+  deleteLabel: 删除任务
+  toggleLabel: 标记完成/未完成
+  inProgressLabel: 标记进行中/取消进行中
+  inProgressBadge: 进行中
+  newFolder: 新建文件夹
+  folderNamePlaceholder: 文件夹名称，回车创建
+  ungrouped: 未分组
+  all: 全部
+  filterFolder: 按文件夹筛选（新建任务落到当前选中的分组）
+  emptyFiltered: 当前筛选下暂无任务
+  moveToFolder: 移动到文件夹
+  renameFolderLabel: 重命名文件夹
+  deleteFolderLabel: 删除文件夹
+  deleteFolderConfirm: 删除文件夹「{{name}}」？其中的 {{count}} 项任务会移回未分组。
+  archive: 归档任务
+  unarchive: 恢复任务
+  archivedSection: 已归档
+agents: Agents
+modelSwitcher:
+  selectCompatible: 选择模型
+  compatibleHint: 可选择内置模型或在模型库中添加兼容模型。
+  removed: 所选模型已移除
+  unavailable: 所选模型暂不可用
+  tooltip: 模型:{{name}}(点击切换)
+  builtinSection: 内置模型
+  builtin: 内置模型
+  followDefault: 跟随默认
+  followDefaultSub: 当前默认:{{name}}
+  defaultBadge: 默认
+  myModels: 我的模型
+  myModelsEmpty: 还没有自备模型 — 点下方「管理模型」添加
+  manage: 管理模型…
+  switched: 已切换到 {{name}}
+  compat:
+    verified: 已验证
+    limited: 能力受限
+    unverified: 未验证
+    unsupported: 不支持
+  compatReasons:
+    verified_native_responses: 已通过 Codex 运行时原生 Responses 全链路验证
+    adapter_responses_to_chat: 经由网关 Responses → Chat 协议适配，部分高级能力可能受限
+    unverified_responses_model: 支持原生 Responses 协议，但尚未完成 Codex 运行时实机全量验证
+    builtin_chat_unsupported: 当前版本的内置模型暂不可用，请更新应用或选择其他兼容模型
+    chatgpt_subscription_unqualified: ChatGPT 订阅模型暂不支持用于 Codex 运行时
+    model_disabled: 该模型已在模型库中停用，请先启用后再试
+    credential_missing: 该模型缺少可用凭据，请先在模型库配置 API Key 或重新登录
+    anthropic_only_unsupported: 仅支持 Anthropic 协议的模型暂不支持 Codex 运行时
+    no_responses_route: 该模型没有可用的 OpenAI Responses 网关路由
+    provider_required: 旧版自定义模型未绑定模型库供应商，请先在设置中通过模型库配置
+codingMode: coding 模式:在 Agent 工作台查看编程 agent 的实时状态与待处理事项
+codingModeLabel: Coding 模式
+mirrorToIm: 镜像桌面聊天到{{platform}}:开启后桌面聊天实时同步到{{platform}};渠道未连接时仅记住偏好
+mirrorToImNeedsChannel: 镜像桌面聊天到{{platform}}:渠道未连接,点击尝试启动
+mirrorToImNeedsBinding: 镜像桌面聊天到{{platform}}:尚未绑定{{platform}}会话,请先在{{platform}}给 bot 发一条消息
+controlGrant:
+  title: AI 请求控制终端
+  message: chat 的 AI 想向 tab「{{tab}}」中运行的 {{agent}} 发送输入。授权绑定当前进程,进程退出即失效;可随时点 tab 上的角标撤销。
+  badge: AI 控制中(点击撤销)
+  badgeDeferred: 已排队自动继续(点击取消)
+  revokeConfirm: 撤销 chat 对该 tab 的控制授权?
+  revokeConfirmDeferred: 取消排队中的自动继续?
+interactionNotice:
+  badge: 该 tab 的 AI 正在等待确认,点击聚焦
+agentsSidebar:
+  title: 项目与 Agent
+  open: 展开项目与运行中 Agent 列表
+  close: 收起
+  empty: 暂无运行中的编程 agent
+  codingRequired: 先开启 Coding 模式
+  bound: 已绑定
+  recentActivity: '最近:'
+  state:
+    waiting: 等待决策
+    idle: 空闲
+    running: 运行中
+  status:
+    thinking: 思考 {{level}}
+    context: 上下文 {{pct}}%
+  perm:
+    auto: 从不询问
+    yolo: 按需询问
+    never_ask: 从不询问
+    ask_when_needed: 按需询问
+    manual: 总是询问
+    build: 构建模式
+    plan: 计划模式
+    accept_edits: 接受编辑
+    bypass_permissions: 跳过权限
+    swarm: Swarm 模式
+    tower: Tower 模式
+  project: 添加任务备注
+  projectPlaceholder: 任务备注,回车确认(空 = 清除)
+  projectEditHint: 编辑任务备注
+  projects:
+    add: 新建项目
+    ungrouped: 未归类
+    emptyGroup: 暂无运行中的编程任务
+    launchTask: 启动新任务
+    launchShort: 启动任务
+    saveProject: 保存为项目
+    editProject: 编辑项目
+    deleteProject: 删除项目
+    deleteConfirm: 确定删除项目「{{name}}」？这只会移除项目分组定义，不会关闭正在运行的编程 Agent 或终端。
+    toggleLabel: '{{name}}，{{count}} 个运行中任务'
+    toggleLabelWaiting: '{{name}}，{{count}} 个运行中任务，含等待决策项'
+    branchLabel: 分支 {{branch}}
+    dialog:
+      createTitle: 新建项目
+      editTitle: 编辑项目
+      saveTitle: 保存为项目
+      kindLabel: 项目类型
+      kindGit: Git 仓库
+      kindDirectory: 本地目录
+      nameLabel: 项目名称
+      namePlaceholder: 例如：卡亚
+      repoUrlLabel: Git 仓库链接
+      repoUrlPlaceholder: 例如：https://github.com/org/repo 或 owner/repo
+      repoKeyPreview: 归属标识：{{key}}
+      dirPathLabel: 本地目录路径
+      dirPathPlaceholder: 输入本地绝对路径，例如 /Users/you/projects/notes
+      switchToGitHint: 该目录已关联 Git 仓库（{{key}}），建议使用「Git 仓库」项目以便同仓库多分支目录自动归组。
+      switchToGitAction: 切换为 Git 仓库项目
+      save: 保存
+      cancel: 取消
+      errorEmptyName: 请输入项目名称
+      errorInvalidRepoUrl: 请输入合法的 Git 仓库链接（支持 https://、git@ 或 GitHub owner/repo）
+      errorInvalidDir: 目录不存在或不是有效文件夹
+      errorDuplicate: 已存在相同仓库链接或目录的项目
+      errorVerifyFailed: 无法确认该目录的仓库归属或规范路径，已阻止保存，请稍后重试
+      errorUnknown: 保存失败，请检查输入后重试
+    launch:
+      title: 启动编程任务
+      targetProject: 所属项目：{{name}}
+      dirLabel: 工作目录
+      loadingWorktrees: 正在扫描工作树目录…
+      customDirOption: 使用其他本地目录
+      customDirPlaceholder: 输入该项目的本地绝对目录路径
+      mainWorktreeTag: 主目录
+      agentLabel: 选择编程 Agent
+      loadingAgents: 正在读取可用 Agent…
+      noReadyAgents: 暂无可直接启动的编程 Agent，请先安装或检查 PATH。
+      installHint: 未安装（点击前往安装）
+      start: 启动任务
+      starting: 启动中…
+      cancel: 取消
+      errorMissingDir: 请选择或输入一个有效目录
+      errorDirNotFound: 该目录不存在或不是有效文件夹
+      errorRepoMismatch: 该目录属于其他 Git 仓库（{{actual}}），与当前项目不匹配
+      errorNotMatchingGit: 该目录尚未关联到此 Git 仓库；请先在对应目录配置 remote，或使用目录项目/终端启动
+      errorDirOutside: 该路径不在项目目录范围内
+      errorNestedGitRepo: 该子目录本身是独立的 Git 仓库（{{actual}}），请改用对应 Git 项目启动
+      errorVerifyFailed: 无法确认该目录的仓库归属或规范路径，已阻止启动，请稍后重试
+      errorNoAgent: 请选择一个已就绪的编程 Agent
+  remoteViewTitle: 远程视图
+  remoteBack: 返回列表
+  remoteFrom: 来自 {{device}}
+  remoteGone: 该远程 agent 已退出或设备已离线
+  observeOnly: 仅观测
+  remoteHint: 点击卡片可绑定到对话，由本机 Kaya 统一查看和协作；按需读屏或报告不消耗模型额度。

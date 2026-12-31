@@ -1,0 +1,18 @@
+{
+  "claude-code": {
+    "thinking": ["low", "medium", "high", "xhigh", "max", "auto"],
+    "permission": ["manual", "accept edits", "plan", "auto"]
+  },
+  "kimi-code": {
+    "thinking": ["minimal", "low", "medium", "high", "xhigh", "max"],
+    "permission": ["manual", "ask when needed", "never ask"]
+  },
+  "opencode": {
+    "thinking": ["minimal", "low", "medium", "high", "xhigh", "max"],
+    "permission": ["build", "plan"]
+  },
+  "codex": {
+    "thinking": ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+    "permission": ["auto", "read only"]
+  }
+}

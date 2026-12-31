@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+  <defs>
+    <linearGradient id="fg_d" gradientUnits="userSpaceOnUse" x1="0" y1="41" x2="0" y2="199">
+      <stop offset="0%" stop-color="#F3EFE7"/><stop offset="40%" stop-color="#F3EFE7"/>
+      <stop offset="56%" stop-color="#F7DC9A"/><stop offset="100%" stop-color="#C0821F"/>
+    </linearGradient>
+    <linearGradient id="fg_l" gradientUnits="userSpaceOnUse" x1="0" y1="41" x2="0" y2="199">
+      <stop offset="0%" stop-color="#1E1F26"/><stop offset="40%" stop-color="#1E1F26"/>
+      <stop offset="56%" stop-color="#E2AC48"/><stop offset="100%" stop-color="#A66B0E"/>
+    </linearGradient>
+  </defs>
+  <style>
+    .bg { fill: #F4F0E8; }
+    .mk { fill: none; stroke: url(#fg_l); }
+    .mkf { fill: url(#fg_l); }
+    .bd { fill: #D6981F; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #121218; }
+      .mk { fill: none; stroke: url(#fg_d); }
+      .mkf { fill: url(#fg_d); }
+      .bd { fill: #EAA93B; }
+    }
+  </style>
+  <rect class="bg" width="240" height="240" rx="54"/>
+  <path class="mk" d="M 84.0 50.0 L 156.0 50.0 C 180.0 50.0, 192.0 62.0, 192.0 86.0 L 192.0 154.0 C 192.0 178.0, 180.0 190.0, 156.0 190.0 L 84.0 190.0 C 60.0 190.0, 48.0 178.0, 48.0 154.0 L 48.0 86.0 C 48.0 62.0, 60.0 50.0, 84.0 50.0 Z" stroke-width="18"/>
+  <path class="mk" d="M 82.0 94.0 L 110.0 120.0 L 82.0 146.0" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect class="mkf" x="100.5" y="92.5" width="19" height="55" rx="9.5"/>
+  <circle class="bd" cx="150.0" cy="120.0" r="11.5"/>
+</svg>

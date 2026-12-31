@@ -1,0 +1,55 @@
+name: Desktop Release Anchor
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+
+jobs:
+  verify-release-tag:
+    name: Verify Release Tag & Manifests
+    runs-on: macos-15
+    timeout-minutes: 10
+    outputs:
+      prerelease: ${{ steps.release_channel.outputs.prerelease }}
+      stage: ${{ steps.release_channel.outputs.stage }}
+      channel: ${{ steps.release_channel.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - name: Public hygiene check (strict)
+        run: node scripts/check-public-hygiene.mjs --strict
+      - name: Verify 5-file version sync and closed-set release channel
+        id: release_channel
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          CARGO_VER=$(grep '^version =' src-tauri/Cargo.toml | head -1 | cut -d'"' -f2)
+          PKG_VER=$(node -p "require('./package.json').version")
+          for conf in ./src-tauri/tauri.conf.json ./src-tauri/tauri.intl.conf.json ./src-tauri/tauri.intl.dev.conf.json; do
+            CONF_VER=$(node -p "require('$conf').version")
+            if [ "$CONF_VER" != "$CARGO_VER" ] || [ "$PKG_VER" != "$CARGO_VER" ]; then
+              echo "::error::Version drift: Cargo=$CARGO_VER package.json=$PKG_VER $conf=$CONF_VER"
+              exit 1
+            fi
+          done
+          node scripts/release-channels.mjs --tag "$TAG_NAME" --package-version "$PKG_VER" --output "$GITHUB_OUTPUT"
+
+  create-release:
+    name: Create GitHub Release Anchor
+    needs: verify-release-tag
+    runs-on: macos-15
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Create Release (official signed macOS DMG attached separately)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          prerelease: ${{ needs.verify-release-tag.outputs.prerelease == 'true' }}
+          generate_release_notes: true

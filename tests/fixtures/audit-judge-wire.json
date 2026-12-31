@@ -1,0 +1,12 @@
+{
+  "request": {
+    "url": "https://judge.test/v1/chat/completions",
+    "api_key": "sk-judge-fixture",
+    "body": "{\"model\":\"judge-reasoner\",\"messages\":[{\"role\":\"user\",\"content\":\"audit fixture\"}],\"stream\":true}"
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream",
+    "body": "data: {\"id\":\"judge-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"judge-reasoner\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"checked privacy\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"judge-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"judge-reasoner\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"{\\\"ok\\\":true}\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"judge-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"judge-reasoner\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "envelope_id": "env-file-1",
+  "type": "events_api",
+  "payload": {
+    "team_id": "T123",
+    "event": {
+      "type": "message",
+      "subtype": "file_share",
+      "channel": "C123",
+      "user": "U456",
+      "files": [
+        { "id": "F123", "name": "trace.log", "mimetype": "text/plain" }
+      ],
+      "ts": "1758300001.000300"
+    },
+    "event_id": "Ev124"
+  }
+}

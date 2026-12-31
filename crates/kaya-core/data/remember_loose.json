@@ -1,0 +1,25 @@
+{
+  "comment": "「记住」loose 闸关键词表(2026-10-09 双闸拆分)—— 单一来源:Rust kaya-core/src/memory/capture.rs::detect_remember_loose 与 TS src/lib/memoryCapture.ts::detectRememberLoose 都从本文件构建正则,改词表只动这里,双端零漂移。loose 闸只负责 memory_add 工具注册(高召回兜底),不驱动 pure 直写、不挂原文兜底(原文兜底只属 strict 意图回合);词表收窄为祈使/指令倾向词(不收裸「记得」「记忆」)。positive = 候选命中(任一命中即注册);negative = 否决形态(先整体剥离再判 positive)—— 第一人称陈述、第二人称反问、自我提醒(remember to / forget to,与 strict 表 bare_remember_guard / forget-to 守卫同口径)。中文第一人称只收陈述/完成形态(我记住了|我记不住|我记住啦),**刻意不收裸「我记住」**(2026-10-09 review MINOR-1:裸形态会把「让我记住」「请我记住」「你给我记住」「你帮我记住」这类祈使句里的「我记住」连带剥掉,整句 miss —— 与双闸拆分要修的静默漏召回同型);代价是第一人称裸「我记住:X」会命中 loose(注册 memory_add,写入与 strict 同一 typed 直写、直接入库,可接受)。「你记住了」是中文第二人称反问/陈述防守(「你记住了吗?」,对齐 strict 第二人称守卫的了-延续条)。「说记住」「说别忘了」这类引用形态**暂不收录**(已知取舍,2026-10-09 review MINOR-2:引用 ≠ 指令的防线仍只靠 strict 的子句首/句尾锚定,loose 命中后写入与 strict 同为 typed 直写,不改变存储结局)。均为正则片段,两侧 join('|') 后 case-insensitive 编译;写新片段时注意 Rust regex 与 JS RegExp 的公共子集(\\b / (?:) / \\s / '? 均可用;不要用 lookaround / 反向引用)。\\b 在 Rust 是 Unicode 感知、JS 是 ASCII-only,CJK 与英文混排贴边的极端形态可能有细微差异,不要写依赖该差异的用例。",
+  "positive": [
+    "记住",
+    "别忘了",
+    "别忘记",
+    "\\bremember\\b",
+    "\\bkeep in mind\\b",
+    "\\bdon'?t forget\\b",
+    "\\bdo not forget\\b"
+  ],
+  "negative": [
+    "我记住了",
+    "我记不住",
+    "我记住啦",
+    "你记住了",
+    "\\bi\\s+remember\\b",
+    "\\bi\\s*(?:'m|am|'ll|will|'ve|have)\\s+remember\\b",
+    "\\bi\\s+(?:can'?t|cannot|couldn'?t|won'?t|don'?t|do not|didn'?t)\\s+remember\\b",
+    "\\b(?:do|did|can|could|will|would|have)\\s+you\\s+remember\\b",
+    "\\bremember\\s+to\\b",
+    "\\bdon'?t forget\\s+to\\b",
+    "\\bdo not forget\\s+to\\b"
+  ]
+}

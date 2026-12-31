@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Kaya",
+  "version": "4.0.0-rc.2",
+  "identifier": "com.kaya.intl",
+  "build": {
+    "beforeDevCommand": "node scripts/build-agent-observer.mjs --debug && node scripts/build-pty-host.mjs --debug && npm run dev:intl",
+    "devUrl": "http://localhost:1430",
+    "beforeBuildCommand": "node scripts/build-agent-observer.mjs && node scripts/build-pty-host.mjs && npm run build:intl",
+    "frontendDist": "../dist"
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "kaya-intl"
+        ]
+      }
+    },
+    "updater": {
+      "endpoints": [
+        "https://yhai.dev/downloads/kaya/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFBOUVFQzdBMDNBQjY1MUQKUldRZFphc0RldXllR2tSd0FUTThscXdaNWw0YWpXZERqYTArSFlSQ3ZXMTZOa0pkbnVJRUQxRUYK"
+    }
+  }
+}

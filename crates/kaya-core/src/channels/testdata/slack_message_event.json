@@ -1,0 +1,16 @@
+{
+  "envelope_id": "env-msg-1",
+  "type": "events_api",
+  "payload": {
+    "team_id": "T123",
+    "event": {
+      "type": "message",
+      "channel": "C123",
+      "user": "U456",
+      "text": "帮我看看终端里卡在哪",
+      "ts": "1758300000.000100",
+      "client_msg_id": "cmid-1"
+    },
+    "event_id": "Ev123"
+  }
+}

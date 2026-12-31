@@ -1,0 +1,43 @@
+.agent-supervision {
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-supervision form,
+.agent-supervision label {
+  display: grid;
+  gap: 5px;
+}
+
+.agent-supervision form {
+  margin-top: 6px;
+}
+
+.agent-supervision input,
+.agent-supervision textarea {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.agent-supervision p,
+.supervisor-reports p {
+  margin: 4px 0;
+}
+
+.supervisor-reports {
+  padding: 6px 12px;
+  overflow-wrap: anywhere;
+}
+
+.supervisor-reports details {
+  padding: 6px 0;
+  border-block-start: 1px solid var(--border);
+}
+
+.supervisor-reports dt {
+  font-weight: 600;
+}
+
+.supervisor-reports dd {
+  margin: 2px 0 8px;
+}

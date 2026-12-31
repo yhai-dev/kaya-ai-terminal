@@ -1,0 +1,11 @@
+{
+  "reconnect": {
+    "success": "已重连 ✓",
+    "failed": "重连失败:{{error}}",
+    "inProgress": "已在重连中",
+    "initiated": "重连中…"
+  },
+  "shell": {
+    "sessionLost": "Shell 会话已断开"
+  }
+}

@@ -1,0 +1,151 @@
+[package]
+name = "kaya-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Tauri-free LLM/PTY/audit/debug core for the kaya agent."
+
+[dependencies]
+tempfile.workspace = true
+kaya-agent-observer = { path = "../kaya-agent-observer" }
+kaya-pty-protocol = { path = "../kaya-pty-protocol" }
+tokio.workspace = true
+tokio-stream.workspace = true
+async-stream.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+futures-util.workspace = true
+# 2026-10-30 app proxy Task 9:`net::proxy_ws` 用 `Url::into_client_request()`
+# 构造握手请求(与 tungstenite 的 `&str` 实现逐字等价),需要显式打开
+# `url` feature。
+tokio-tungstenite = { workspace = true, features = ["url"] }
+serde.workspace = true
+serde_json.workspace = true
+semver = "1"
+toml.workspace = true
+rusqlite.workspace = true
+memmap2.workspace = true
+cap-std.workspace = true
+thiserror.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+parking_lot.workspace = true
+once_cell.workspace = true
+regex.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "socks"] }
+reqwest_13 = { package = "reqwest", version = "0.13", default-features = false, features = ["rustls", "json", "stream", "socks"] }
+uuid = { workspace = true, features = ["serde", "v5"] }
+# 2026-10-02 粘贴图片 P2(Task 9):attachments.rs 落盘前把 data_base64
+# 解码回原始字节。与 src-tauri 锁同一版本(0.22,依赖图既有,零新增下载)。
+base64 = "0.22"
+# 2026-10-30 app proxy Task 9:`net::proxy_ws` 对目标 / HTTPS 代理做 TLS。
+# 信任库必须与 tokio-tungstenite 的 `rustls-tls-webpki-roots` 完全一致
+# (webpki-roots,而非系统根证书),因此显式复用同一 webpki-roots 0.26 线;
+# ring provider 与 app 进程的选择保持一致。
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "0.26"
+rig-core.workspace = true
+# W1.3(2026-08-25):run_shell 管道字节解码 GBK 兜底(普通依赖,全平台,
+# 不做 cfg 分叉 —— 见 run_shell.rs::decode_pipe_bytes 头注释)。
+encoding_rs.workspace = true
+portable-pty.workspace = true
+libc.workspace = true
+vt100 = "0.16"
+# v2.3.3 review R1(2026-09-18):AnsiCleaner 行覆写模拟从字节模型改为
+# 「字符 + 显示宽度」模型(折行/行首计算按显示列而非字节),CJK 宽字符
+# 行必须按真实终端宽度折行,否则 E54 secret 重拼对中文场景失效。
+# 0.2 与依赖图里既有锁定版本(ratatui 线)一致,零新增下载。
+unicode-width = "0.2"
+# open-lark:飞书开放平台 SDK(Task 6)。default-features 关掉用不上的
+# cloud-docs/contact/group/search 等;websocket feature(LarkWsClient)
+# 2026-08-22 起不再需要 —— WS 收事件已自研(feishu_ws.rs,见其头注释),
+# open-lark 只保留 REST 出站(im)。
+open-lark = { version = "0.13", default-features = false, features = ["im"] }
+# 2026-08-22 飞书 WS 收事件自研(channels/feishu_ws.rs 头注释有完整背景):
+# open-lark 的强类型事件反序列化在 sender_id.user_id=null(应用未开通
+# 「获取用户 user ID」权限)时整条事件失败被丢,SDK 又无通用注册口,
+# 故 WS 收事件通道自研;出站 REST 仍走 open-lark。两个 protobuf 绑定
+# 均已在依赖图(open-lark 传递依赖),零新增下载。
+lark-websocket-protobuf = "0.1"
+prost = "0.13"
+# 2026-10-13 本地模型网关 Phase 1(Task 1,骨架先行):axum 是绑死
+# 127.0.0.1 的转发层 HTTP 栈(后续 task 用),feature 保持最小集
+# (http1/tokio/json);hmac+sha2 出 HMAC 签名,aho-corasick 做可逆
+# 令牌化的多模式匹配,url 做上游 base_url 解析。
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+# 复用 Axum 已锁定的 HTTP 依赖。网关直接持有连接任务以保证限时停机。
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
+hmac = "0.12"
+sha2 = "0.10"
+# 复用 Cargo.lock 既有 ring 0.17（与 rustls 共享，零新增下载），对 ~280 MB 系统 Codex
+# 二进制启用 Apple Silicon ARMv8 硬件 SHA-256 加速。
+ring = "0.17"
+aho-corasick = "1"
+url = "2"
+
+# 资源仲裁使用保守的 Unicode 比较键，显示/请求指纹仍保留原路径。
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+unicode-normalization = "0.1.26"
+unicode-casefold = "0.2.0"
+
+# nix(tcgetpgrp 前台进程探测 / termios / kill 信号探测)是 unix-only API。
+# Windows 移植 Phase 0(2026-08-24):移为 target-specific,非 unix 不编译;
+# 使用点(agents/running.rs / llm/driving_roster.rs / pty/configure.rs)
+# 均有 #[cfg(unix)] / #[cfg(not(unix))] 双实现。
+# 2026-10-13 网关 owner 存活检测(gateway/config.rs::pid_alive)需要
+# sys::signal::kill(pid, None),补 "signal" feature。
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["signal"] }
+
+# W1.2(2026-08-25):注册表现读 PATH —— kaya 长驻期间新装工具(Node/npm)
+# 写的 HKCU/HKLM Environment 立即可见,无需重启 app。
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
+# 用量事件文件身份：从已打开句柄读取卷序列号与 64 位文件索引。
+# 复用 Cargo.lock 已有的 windows-sys 0.61 线，避免使用 std 未稳定接口。
+# 2026-11-02 协调阶段二 review:Windows 上 cap-std 沙箱允许跟随父目录内的
+# 符号链接,文件根(如 ~/.claude.json)需要与 unix dev/ino 等价的身份复核。
+# std 的 volume_serial_number/file_index 仍是 unstable,这里直接用依赖图中
+# 已有的 windows-sys 0.61 调 GetFileInformationByHandle；
+# 同步启用 Win32_System_Threading / Win32_NetworkManagement_IpHelper /
+# Win32_Networking_WinSock 支撑 Windows 真实进程启动时间与 socket→PID 归属核验。
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock"] }
+# 2026-08-26:Windows 前台 agent 识别的进程快照(running.rs::
+# process_snapshot_windows;ConPTY 无 tcgetpgrp,用 shell 进程树子树
+# 匹配近似前台识别)。启用 `System` 与进程枚举,关闭无关 feature。
+sysinfo.workspace = true
+
+# build.rs 除 agent 文档快照外,还从 repo 根 `public/locales/` 内嵌
+# /agents 绑定前缀模板(agent_binding.rs 单一来源,2026-09-15 Phase 0-C)。
+[build-dependencies]
+cc = "1.2"
+serde_json.workspace = true
+
+[dev-dependencies]
+wiremock = "0.6"
+tokio = { workspace = true, features = ["test-util"] }
+# relay_live.rs 的裸 WS 客户端走 tokio-tungstenite + rustls:依赖图里 ring
+# 与 aws-lc-rs 同时存在,测试二进制不经过 src-tauri lib.rs 的
+# install_default(),需自行显式安装 ring provider(与 app 进程同选择)。
+# rustls / tokio-rustls 自 Task 9 起已是普通依赖(production 代码也做 TLS),
+# 测试二进制同样可见,无需再重复声明。
+
+# configure.rs 的 termios 契约测试专用(同 unix-only,测试函数已 cfg(unix))。
+[target.'cfg(unix)'.dev-dependencies]
+nix = { workspace = true }
+
+[features]
+isolated-test = []
+default = []
+# 仅 dev/test 启用:把 Codex P0 资格验证 live runner(serving gateway + 硬预算
+# + 故障缝装配入口)暴露给 src-tauri 的 #[cfg(test)] live seam 集成测试。
+# 生产 build 不带此 feature,资格验证模块不进 release 二进制。
+qualification = []
+# 仅 dev/test 启用:把 feishu transport 的代次守卫观察点(seed_chat /
+# chat_state)暴露给 src-tauri 的跨层集成测试(终评 C1,2026-08-22)。
+# 生产 build 不带此 feature,helper 不进 release 二进制。
+test-helpers = []
