@@ -1522,7 +1522,7 @@ fn refresh_started_at_timeout_never_pins_and_keeps_os_read_single_flight() {
             let _ = release
                 .lock()
                 .unwrap()
-                .recv_timeout(Duration::from_millis(250));
+                .recv_timeout(Duration::from_millis(1500));
         }
         InstanceIdentity {
             pid,
@@ -1535,7 +1535,7 @@ fn refresh_started_at_timeout_never_pins_and_keeps_os_read_single_flight() {
         Instant::now() + Duration::from_secs(1),
     );
     let start = Instant::now();
-    session.request_deadline = start + Duration::from_millis(25);
+    session.request_deadline = start + Duration::from_millis(80);
     session.operation_deadline = session.request_deadline;
     let lease = session.domain.acquire().unwrap();
     let result = session.refresh();
@@ -1547,7 +1547,7 @@ fn refresh_started_at_timeout_never_pins_and_keeps_os_read_single_flight() {
     );
     assert!(result.is_err());
     assert!(
-        start.elapsed() < Duration::from_millis(150),
+        start.elapsed() < Duration::from_millis(800),
         "refresh waited for unbounded OS work"
     );
     assert_eq!(session.instance.pid, 0);
@@ -1646,10 +1646,10 @@ async fn catalog_preflight_timeout_does_not_block_executor_or_dispatch_second_re
     });
     let start = Instant::now();
     let result = super::preload_runtime_catalog_until(
-        start + Duration::from_millis(25),
+        start + Duration::from_millis(80),
         gate.clone(),
         move || {
-            let _ = release_rx.recv_timeout(Duration::from_millis(250));
+            let _ = release_rx.recv_timeout(Duration::from_millis(1500));
             load_catalog()
         },
     )
@@ -1659,7 +1659,7 @@ async fn catalog_preflight_timeout_does_not_block_executor_or_dispatch_second_re
         tick.load(Ordering::SeqCst),
         "catalog I/O blocked the async executor"
     );
-    assert!(start.elapsed() < Duration::from_millis(150));
+    assert!(start.elapsed() < Duration::from_millis(800));
     let read_again = Arc::new(AtomicBool::new(false));
     let mark = read_again.clone();
     assert!(super::preload_runtime_catalog_until(

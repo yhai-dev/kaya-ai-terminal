@@ -21,10 +21,12 @@ Kaya is an AI terminal for AI developers running on your own Mac. Built on top o
 
 ## Official Downloads
 
-Signed and notarized **macOS Universal (Apple silicon + Intel)** installers are published at:
+Signed and notarized **macOS Universal (Apple silicon + Intel)** installers are available from the official download pages:
 
-- [GitHub Releases](https://github.com/yhai-dev/kaya-ai-terminal/releases)
-- Websites: [yhai.dev](https://yhai.dev) (International) · [yunhouai.com](https://www.yunhouai.com) (China)
+- International: [yhai.dev/download](https://yhai.dev/download)
+- China: [www.yunhouai.com/download](https://www.yunhouai.com/download)
+
+> Starting with upcoming tagged releases, signed installers will also be mirrored to [GitHub Releases](https://github.com/yhai-dev/kaya-ai-terminal/releases).
 
 Desktop Chat requires an official account and an active subscription or trial; plain terminal tabs remain available standalone.
 

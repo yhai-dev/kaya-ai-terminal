@@ -21,10 +21,12 @@ Kaya 是一个运行在你自己 Mac 上、为 AI 开发者打造的 AI 终端�
 
 ## 下载官方构建
 
-官方经 Apple Developer ID 签名并公证的 **macOS Universal（Apple Silicon + Intel）** 安装包发布于：
+官方经 Apple Developer ID 签名并公证的 **macOS Universal（Apple Silicon + Intel）** 安装包请前往官方下载页获取：
 
-- [GitHub Releases](https://github.com/yhai-dev/kaya-ai-terminal/releases)
-- 官网：[yunhouai.com](https://www.yunhouai.com)（国内版） / [yhai.dev](https://yhai.dev)（国际版）
+- 国内版下载页：[www.yunhouai.com/download](https://www.yunhouai.com/download)
+- 国际版下载页：[yhai.dev/download](https://yhai.dev/download)
+
+> 后续新版本发布时也将同步上架 [GitHub Releases](https://github.com/yhai-dev/kaya-ai-terminal/releases)。
 
 桌面 Chat 使用官方账号登录与订阅/试用服务，纯终端标签页可独立使用。
 

@@ -8,7 +8,7 @@ permissions:
 jobs:
   verify-release-tag:
     name: Verify Release Tag & Manifests
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       prerelease: ${{ steps.release_channel.outputs.prerelease }}
@@ -41,7 +41,7 @@ jobs:
   create-release:
     name: Create GitHub Release Anchor
     needs: verify-release-tag
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
