@@ -34,11 +34,13 @@ if (process.env.TEST_MODE === "live") {
 // UA 里的 Chrome 版本号(148.x)无需跟进 Playwright 升级 —— 它只是
 // 给 platform 检测一个「像真的」的宿主 UA,版本字段不参与任何判定,
 // 仅平台段(Macintosh / X11 / Windows NT)有意义。
+const MACOS_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.7778.96 Safari/537.36";
 const HOST_UA: Record<string, string> = {
-  darwin:
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.7778.96 Safari/537.36",
-  linux:
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.7778.96 Safari/537.36",
+  darwin: MACOS_UA,
+  // Linux CI emulates the macOS WebView flavor (matching helpers/hotkey.ts::appChord
+  // and src/lib/platform.ts::isWindowsHost) so hotkey & macOS update E2E specs align.
+  linux: MACOS_UA,
 };
 const hostUa = HOST_UA[process.platform];
 

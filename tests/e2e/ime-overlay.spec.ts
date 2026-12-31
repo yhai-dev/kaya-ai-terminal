@@ -525,7 +525,8 @@ test("E2E-9: ⌘C/Ctrl+C 复制组合键的平台语义(mac 不写 PTY / win 透
     await page.waitForTimeout(100);
     expect(await getWriteData(page)).toBe("\x03");
   } else {
-    await page.keyboard.press("ControlOrMeta+c");
+    // 非 Windows 宿主（macOS 与模拟 macOS UA 的 Linux CI）统一测试 ⌘C（Meta+c）。
+    await page.keyboard.press("Meta+c");
     await page.waitForTimeout(100);
     expect(await getWriteData(page)).toBe("");
   }
@@ -1114,10 +1115,41 @@ test("E2E-16: 真实粘贴快捷键 → navigator.clipboard 文本写到 PTY", a
     })
     .toBe("git status");
   // Ctrl+Shift+V 在 Windows 也必须由原生事件触发，不能靠测试手工派发 paste。
-  const shortcuts = IS_WINDOWS_HOST ? ["Control+v", "Control+Shift+v"] : ["ControlOrMeta+v"];
-  for (const shortcut of shortcuts) {
+  // 非 Windows 宿主（macOS 与模拟 macOS UA 的 Linux CI）均走 ⌘V（Meta+v）；
+  // Linux 宿主上 Playwright 不会为 Meta+v 填充 macEditingCommands，直接走同一条
+  // CDP Input.dispatchKeyEvent + commands:["paste"] 触发 Chromium 原生 paste。
+  if (IS_WINDOWS_HOST) {
+    for (const shortcut of ["Control+v", "Control+Shift+v"]) {
+      await page.evaluate(() => window.__YH_E2E__.clearInvokeLog());
+      await page.keyboard.press(shortcut);
+      await expect.poll(() => getWriteData(page)).toBe("git status");
+    }
+  } else if (process.platform === "linux") {
     await page.evaluate(() => window.__YH_E2E__.clearInvokeLog());
-    await page.keyboard.press(shortcut);
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "rawKeyDown",
+        modifiers: 4, // Meta
+        windowsVirtualKeyCode: 86, // KeyV
+        code: "KeyV",
+        key: "v",
+        commands: ["paste"],
+      });
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        modifiers: 4,
+        windowsVirtualKeyCode: 86,
+        code: "KeyV",
+        key: "v",
+      });
+    } finally {
+      await cdp.detach();
+    }
+    await expect.poll(() => getWriteData(page)).toBe("git status");
+  } else {
+    await page.evaluate(() => window.__YH_E2E__.clearInvokeLog());
+    await page.keyboard.press("Meta+v");
     await expect.poll(() => getWriteData(page)).toBe("git status");
   }
 });
@@ -1137,7 +1169,8 @@ test("E2E-17: 无 xterm 选区时复制组合键保持平台控制键语义", as
     await page.waitForTimeout(100);
     expect(await getWriteData(page)).toBe("\x03");
   } else {
-    await page.keyboard.press("ControlOrMeta+c");
+    // 非 Windows 宿主（macOS 与模拟 macOS UA 的 Linux CI）统一测试 ⌘C（Meta+c）。
+    await page.keyboard.press("Meta+c");
     await page.waitForTimeout(100);
     const data = await getWriteData(page);
     expect(data).toBe("");
