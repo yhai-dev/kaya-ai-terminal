@@ -6,6 +6,8 @@ use std::path::{Component, PathBuf};
 use std::time::{Duration, Instant};
 
 const REAP_POLL: Duration = Duration::from_millis(15);
+/// PTY 写阻塞上限（严格小于客户端 5s `DEFAULT_RPC_TIMEOUT`），避免单窗格从端停读拖死整条共享 UDS 连接。
+pub const PTY_WRITE_TIMEOUT: Duration = Duration::from_millis(3500);
 
 pub struct ChildState {
     pub child: Option<Box<dyn Child + Send>>,
@@ -119,7 +121,16 @@ mod imp {
         ))
     }
 
-    pub fn write_pty(w: &mut PtyWriter, mut rem: &[u8]) -> Result<(), HostErrorCode> {
+    pub fn write_pty(w: &mut PtyWriter, rem: &[u8]) -> Result<(), HostErrorCode> {
+        write_pty_with_timeout(w, rem, PTY_WRITE_TIMEOUT)
+    }
+
+    pub fn write_pty_with_timeout(
+        w: &mut PtyWriter,
+        mut rem: &[u8],
+        timeout: Duration,
+    ) -> Result<(), HostErrorCode> {
+        let deadline = Instant::now() + timeout;
         while !rem.is_empty() {
             let n = unsafe { libc::write(w.0.as_raw_fd(), rem.as_ptr().cast(), rem.len()) };
             if n > 0 {
@@ -131,7 +142,9 @@ mod imp {
             }
             match std::io::Error::last_os_error().raw_os_error() {
                 Some(libc::EINTR) => continue,
-                Some(libc::EAGAIN) => wait_writable(w.0.as_raw_fd(), w.1.as_raw_fd())?,
+                Some(libc::EAGAIN) => {
+                    wait_writable_until(w.0.as_raw_fd(), w.1.as_raw_fd(), deadline)?
+                }
                 Some(libc::EIO | libc::EPIPE | libc::EBADF) => {
                     return Err(HostErrorCode::SessionClosed)
                 }
@@ -141,9 +154,10 @@ mod imp {
         Ok(())
     }
 
-    fn wait_writable(
+    fn wait_writable_until(
         fd: std::os::fd::RawFd,
         wake: std::os::fd::RawFd,
+        deadline: Instant,
     ) -> Result<(), HostErrorCode> {
         let mut p = [
             libc::pollfd {
@@ -158,9 +172,14 @@ mod imp {
             },
         ];
         loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(HostErrorCode::Timeout);
+            }
+            let wait_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
             p[0].revents = 0;
             p[1].revents = 0;
-            let rc = unsafe { libc::poll(p.as_mut_ptr(), 2, -1) };
+            let rc = unsafe { libc::poll(p.as_mut_ptr(), 2, wait_ms) };
             if rc < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
@@ -168,6 +187,9 @@ mod imp {
                 return Err(HostErrorCode::IoFatal);
             }
             if rc == 0 {
+                if Instant::now() >= deadline {
+                    return Err(HostErrorCode::Timeout);
+                }
                 continue;
             }
             if p[1].revents != 0
@@ -382,6 +404,13 @@ mod imp {
         m.take_writer().map_err(|_| HostErrorCode::IoFatal)
     }
     pub fn write_pty(w: &mut PtyWriter, bytes: &[u8]) -> Result<(), HostErrorCode> {
+        write_pty_with_timeout(w, bytes, PTY_WRITE_TIMEOUT)
+    }
+    pub fn write_pty_with_timeout(
+        w: &mut PtyWriter,
+        bytes: &[u8],
+        _timeout: Duration,
+    ) -> Result<(), HostErrorCode> {
         w.write_all(bytes).map_err(|_| HostErrorCode::IoFatal)?;
         w.flush().map_err(|_| HostErrorCode::IoFatal)
     }

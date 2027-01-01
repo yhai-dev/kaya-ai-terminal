@@ -9,8 +9,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const MAX_TOKEN_BYTES: u64 = 256;
+const FRAME_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[allow(dead_code)]
 pub(crate) struct ClientFrame {
@@ -282,11 +284,46 @@ pub(crate) fn send_frame(
     Ok(())
 }
 
+fn wait_readable_until(sock: RawFd, deadline: Instant) -> Result<(), HostErrorCode> {
+    let mut pfd = libc::pollfd {
+        fd: sock,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return Err(HostErrorCode::IoFatal);
+        }
+        let wait_ms = rem.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+        pfd.revents = 0;
+        let rc = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+        if rc < 0 {
+            if std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(HostErrorCode::IoFatal);
+        }
+        if rc == 0 {
+            if Instant::now() >= deadline {
+                return Err(HostErrorCode::IoFatal);
+            }
+            continue;
+        }
+        if (pfd.revents & libc::POLLNVAL) != 0 {
+            return Err(HostErrorCode::IoFatal);
+        }
+        return Ok(());
+    }
+}
+
 fn recv_exact_cmsg(
     sock: RawFd,
     buf: &mut [u8],
     captured: &mut Option<OwnedFd>,
     allow_eof: bool,
+    body_timeout: Duration,
+    mid_deadline: &mut Option<Instant>,
 ) -> Result<bool, HostErrorCode> {
     let mut off = 0usize;
     while off < buf.len() {
@@ -334,6 +371,7 @@ fn recv_exact_cmsg(
             if (msg.msg_flags & libc::MSG_CTRUNC) != 0 || extra {
                 return Err(HostErrorCode::InvalidFrame);
             }
+            mid_deadline.get_or_insert_with(|| Instant::now() + body_timeout);
             off += n as usize;
             continue;
         }
@@ -348,11 +386,13 @@ fn recv_exact_cmsg(
         if err.kind() == ErrorKind::Interrupted {
             continue;
         }
-        if allow_eof
-            && off == 0
-            && matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
-        {
-            return Err(HostErrorCode::Timeout);
+        if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) {
+            if allow_eof && off == 0 {
+                return Err(HostErrorCode::Timeout);
+            }
+            let dl = *mid_deadline.get_or_insert_with(|| Instant::now() + body_timeout);
+            wait_readable_until(sock, dl)?;
+            continue;
         }
         return Err(HostErrorCode::IoFatal);
     }
@@ -360,13 +400,22 @@ fn recv_exact_cmsg(
 }
 
 #[allow(dead_code)]
-pub(crate) fn recv_frame_with_fd(
+pub(crate) fn recv_frame_with_fd_timeout(
     stream: &UnixStream,
+    body_timeout: Duration,
 ) -> Result<Option<ClientFrame>, HostErrorCode> {
     let sock = stream.as_raw_fd();
     let mut hdr = [0u8; 4];
     let mut captured = None;
-    if !recv_exact_cmsg(sock, &mut hdr, &mut captured, true)? {
+    let mut mid_deadline = None;
+    if !recv_exact_cmsg(
+        sock,
+        &mut hdr,
+        &mut captured,
+        true,
+        body_timeout,
+        &mut mid_deadline,
+    )? {
         return Ok(None);
     }
     let body_len = u32::from_be_bytes(hdr) as usize;
@@ -374,11 +423,25 @@ pub(crate) fn recv_frame_with_fd(
         return Err(HostErrorCode::InvalidFrame);
     }
     let mut body = vec![0u8; body_len];
-    recv_exact_cmsg(sock, &mut body, &mut captured, false)?;
+    recv_exact_cmsg(
+        sock,
+        &mut body,
+        &mut captured,
+        false,
+        body_timeout,
+        &mut mid_deadline,
+    )?;
     let kind = FrameKind::from_u8(body[0])?;
     Ok(Some(ClientFrame {
         kind,
         payload: body.split_off(1),
         fd: captured,
     }))
+}
+
+#[allow(dead_code)]
+pub(crate) fn recv_frame_with_fd(
+    stream: &UnixStream,
+) -> Result<Option<ClientFrame>, HostErrorCode> {
+    recv_frame_with_fd_timeout(stream, FRAME_BODY_TIMEOUT)
 }

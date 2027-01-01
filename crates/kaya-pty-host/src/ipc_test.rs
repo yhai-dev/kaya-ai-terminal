@@ -189,4 +189,42 @@ mod unix_tests {
         }
         assert!(hit_err);
     }
+
+    #[test]
+    fn recv_frame_survives_mid_frame_read_slice_delays_and_fails_fatal_when_body_deadline_expires()
+    {
+        use crate::ipc::recv_frame_with_fd_timeout;
+
+        // 1. Mid-frame body delayed across multiple SO_RCVTIMEO slices must succeed.
+        let (mut tx, rx) = UnixStream::pair().unwrap();
+        rx.set_read_timeout(Some(Duration::from_millis(40)))
+            .unwrap();
+        let frame =
+            kaya_pty_protocol::encode_frame(FrameKind::ControlReq, b"delayed-body").unwrap();
+        let split = 6; // 4-byte length header + 2 body bytes sent first
+        tx.write_all(&frame[..split]).unwrap();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(130));
+            tx.write_all(&frame[split..]).unwrap();
+            tx
+        });
+        let got = recv_frame_with_fd(&rx)
+            .expect("delayed mid-frame body must survive read-slice timeouts")
+            .expect("frame");
+        assert_eq!(got.kind, FrameKind::ControlReq);
+        assert_eq!(got.payload, b"delayed-body");
+        let _keep = sender.join().unwrap();
+
+        // 2. Truly stalled mid-frame body exceeding frame deadline returns IoFatal (never Timeout).
+        let (mut tx2, rx2) = UnixStream::pair().unwrap();
+        rx2.set_read_timeout(Some(Duration::from_millis(30)))
+            .unwrap();
+        tx2.write_all(&16u32.to_be_bytes()).unwrap();
+        tx2.write_all(&[1, 2]).unwrap();
+        let t0 = std::time::Instant::now();
+        let err = recv_frame_with_fd_timeout(&rx2, Duration::from_millis(120)).err();
+        assert_eq!(err, Some(HostErrorCode::IoFatal));
+        assert!(t0.elapsed() >= Duration::from_millis(90));
+        drop(tx2);
+    }
 }

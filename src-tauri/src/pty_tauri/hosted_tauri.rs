@@ -199,12 +199,16 @@ pub(crate) fn install_hosted_entry_locked(
             true
         }
     });
+    let same_sid_reinstall = rotated_sids.iter().any(|old| old == &sid);
     for old_sid in rotated_sids {
         state.session_histories.lock().remove(&old_sid);
         state.baked_agy_resume_commands.lock().remove(&old_sid);
         if old_sid != sid {
             state.parser_ledger.close_session(&old_sid);
         }
+    }
+    if !same_sid_reinstall && !is_backend_placeholder_sid(&sid) {
+        att.domain.reset_input_sequence_for_session_rotation();
     }
     if let Ok(mut hist) = state.terminal_history.lock() {
         hist.insert(pane_id.clone(), Arc::clone(&att.history_entry));
@@ -509,6 +513,9 @@ fn rotate_existing_domain_entry_locked(
     state.baked_agy_resume_commands.lock().remove(&old_sid);
     if old_sid != new_sid {
         state.parser_ledger.close_session(&old_sid);
+        if !is_backend_placeholder_sid(new_sid) {
+            expected_domain.reset_input_sequence_for_session_rotation();
+        }
     }
     true
 }

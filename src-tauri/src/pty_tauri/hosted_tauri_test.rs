@@ -4089,3 +4089,68 @@ fn l8_end_to_end_reboot_recovery_through_pty_state_default_rollout() {
     st2.detach_hosted_clients();
     host.request_shutdown();
 }
+
+#[test]
+fn same_domain_gui_rotation_resets_high_water_when_clean_and_preserves_quarantine_when_isolated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sha = "f".repeat(64);
+    let (paths, host) = start_host(&tmp, "rot-seq", &sha);
+    seed_surviving_pane(&paths, &sha, "pane-rot-seq");
+
+    let st = mk_state();
+    st.install_hosted_runtime(new_rt(paths.clone(), &sha));
+    let catalog = kaya_core::agents::catalog::load_catalog_from(None);
+    let attached = st.hosted().backend_attach_surviving_sessions(&catalog);
+    let dom = Arc::clone(&attached[0].domain);
+    install_boot_attached_entries(&st, attached);
+
+    // Phase-1 -> gui-1
+    {
+        let _el = st.hosted_entries_lock.lock();
+        assert!(rotate_existing_domain_entry_locked(
+            &st,
+            "pane-rot-seq",
+            &dom,
+            "gui-seq-1"
+        ));
+    }
+    // Advance input_high_water cleanly on gui-1.
+    let mut t0 = dom.enqueue_user_sequenced(1, false, 0).unwrap();
+    t0.finish(true);
+    let mut t1 = dom.enqueue_user_sequenced(1, false, 1).unwrap();
+    t1.finish(true);
+    assert_eq!(dom.input_high_water(), Some(1));
+
+    // Clean rotation gui-1 -> gui-2 resets input_high_water so gui-2 starting at seq=0 does NOT self-quarantine.
+    {
+        let _el = st.hosted_entries_lock.lock();
+        assert!(rotate_existing_domain_entry_locked(
+            &st,
+            "pane-rot-seq",
+            &dom,
+            "gui-seq-2"
+        ));
+    }
+    assert_eq!(dom.input_high_water(), None);
+    let mut t_new = dom.enqueue_user_sequenced(1, false, 0).unwrap();
+    t_new.finish(true);
+    assert!(!dom.is_quarantined());
+    assert_eq!(dom.input_high_water(), Some(0));
+
+    // Quarantined rotation gui-2 -> gui-3 MUST preserve quarantine and input_high_water.
+    dom.quarantine_user_input();
+    {
+        let _el = st.hosted_entries_lock.lock();
+        assert!(rotate_existing_domain_entry_locked(
+            &st,
+            "pane-rot-seq",
+            &dom,
+            "gui-seq-3"
+        ));
+    }
+    assert!(dom.is_quarantined());
+    assert_eq!(dom.input_high_water(), Some(0));
+
+    st.detach_hosted_clients();
+    host.request_shutdown();
+}
