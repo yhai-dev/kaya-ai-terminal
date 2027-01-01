@@ -343,13 +343,13 @@ pub(crate) mod unix_rt {
     fn reattach_active_ui_panes_for_host(
         core: &Arc<HostedRuntimeCore>,
         conn: &Arc<crate::pty_host_client::conn::HostConn>,
-        host_id: &HostId,
+        hid: &HostId,
     ) {
-        use super::super::hosted_attach::cleanup_dead_pane_if_same;
         use super::super::hosted_reattach::{
             detach_if_alive, drain_pre_ui_into_ui, push_initial_snapshot_chunks, replay_history,
             reset_pre_ui, sync_history,
         };
+        use kaya_pty_protocol::HostErrorCode as ErrCode;
         use portable_pty::MasterPty as _;
 
         let targets: Vec<_> = {
@@ -360,10 +360,7 @@ pub(crate) mod unix_rt {
             g.panes
                 .values()
                 .filter(|p| {
-                    &p.host_id == host_id
-                        && p.alive.load(SeqCst)
-                        && p.ui.is_some()
-                        && !p.attaching_ui
+                    &p.host_id == hid && p.alive.load(SeqCst) && p.ui.is_some() && !p.attaching_ui
                 })
                 .map(|p| {
                     (
@@ -374,27 +371,23 @@ pub(crate) mod unix_rt {
                 })
                 .collect()
         };
-        for (pane_id, hs, ui_rpc_lock) in targets {
-            let _rpc_guard = ui_rpc_lock.lock();
+        for (pid, hs, lock) in targets {
+            let _rpc_guard = lock.lock();
             let prep = {
                 let mut g = core.inner.lock();
                 (!g.is_stopping() && conn.is_alive())
-                    .then(|| g.panes.get_mut(&pane_id))
+                    .then(|| g.panes.get_mut(&pid))
                     .flatten()
                     .filter(|p| {
-                        &p.host_id == host_id
+                        &p.host_id == hid
                             && p.host_session_id == hs
-                            && Arc::ptr_eq(&p.ui_rpc_lock, &ui_rpc_lock)
+                            && Arc::ptr_eq(&p.ui_rpc_lock, &lock)
                             && p.alive.load(SeqCst)
                             && p.ui.is_some()
                             && !p.attaching_ui
                     })
                     .map(|p| {
-                        let sz = p
-                            .master
-                            .get_size()
-                            .map(|s| (s.cols, s.rows))
-                            .unwrap_or((80, 24));
+                        let sz = p.master.get_size().map_or((80, 24), |s| (s.cols, s.rows));
                         let _ = reset_pre_ui(p, true);
                         (
                             sz,
@@ -405,7 +398,7 @@ pub(crate) mod unix_rt {
                         )
                     })
             };
-            let Some(((cols, rows), expected_gen, hist, hist_seq, agy)) = prep else {
+            let Some(((cols, rows), gen, hist, hist_seq, agy)) = prep else {
                 continue;
             };
             #[cfg(test)]
@@ -418,8 +411,8 @@ pub(crate) mod unix_rt {
             match conn.rpc(&req, DEFAULT_RPC_TIMEOUT) {
                 Ok((
                     ControlResponse::AttachUiAck {
-                        snapshot_seq,
-                        vt_state_snapshot,
+                        snapshot_seq: sseq,
+                        vt_state_snapshot: vt,
                         agy_status,
                         ..
                     },
@@ -427,40 +420,35 @@ pub(crate) mod unix_rt {
                 )) => {
                     let mut hseq = hist_seq.lock();
                     let prev_hseq = *hseq;
-                    let was_alt = snapshot_seq > prev_hseq
+                    let was_alt = sseq > prev_hseq
                         && hist
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .in_alt_screen();
-                    let (pre, ovf, overflow_detach) = {
+                    let (pre, ovf, ovf_det) = {
                         let mut g = core.inner.lock();
-                        let matched = g
+                        let res = g
                             .panes
-                            .get_mut(&pane_id)
+                            .get_mut(&pid)
                             .filter(|p| {
-                                &p.host_id == host_id
+                                &p.host_id == hid
                                     && p.host_session_id == hs
-                                    && p.ui_gen == expected_gen
+                                    && p.ui_gen == gen
                                     && p.attaching_ui
                             })
                             .map(|p| {
-                                let ovf = p.pre_ui_overflowed;
-                                let pre = reset_pre_ui(p, false);
+                                let (ovf, pre) = (p.pre_ui_overflowed, reset_pre_ui(p, false));
                                 let mut ok = !ovf;
                                 if let Some(ref ui) = p.ui.as_ref().filter(|_| ok) {
-                                    if snapshot_seq > prev_hseq {
-                                        if was_alt && !vt_state_snapshot.starts_with(b"\x1b[?1049h")
-                                        {
+                                    if sseq > prev_hseq {
+                                        if was_alt && !vt.starts_with(b"\x1b[?1049h") {
                                             ok = push_initial_snapshot_chunks(ui, b"\x1b[?1049l");
                                         }
-                                        if ok && !vt_state_snapshot.is_empty() {
-                                            ok = push_initial_snapshot_chunks(
-                                                ui,
-                                                &vt_state_snapshot,
-                                            );
+                                        if ok && !vt.is_empty() {
+                                            ok = push_initial_snapshot_chunks(ui, &vt);
                                         }
                                     }
-                                    ok = ok && drain_pre_ui_into_ui(&pre, snapshot_seq, ui);
+                                    ok = ok && drain_pre_ui_into_ui(&pre, sseq, ui);
                                 }
                                 let det = (!ok)
                                     .then(|| {
@@ -469,14 +457,11 @@ pub(crate) mod unix_rt {
                                     })
                                     .flatten();
                                 (pre, ovf, det)
-                            });
-                        let res = match matched {
-                            Some(res) => res,
-                            None => {
-                                g.exited_pre_ui.remove(&(host_id.clone(), hs.clone()));
+                            })
+                            .unwrap_or_else(|| {
+                                g.exited_pre_ui.remove(&(hid.clone(), hs.clone()));
                                 (VecDeque::new(), false, None)
-                            }
-                        };
+                            });
                         if let Some((ref u, _)) = res.2 {
                             g.gui_to_pane.remove(&u.gui_session_id);
                         }
@@ -485,10 +470,10 @@ pub(crate) mod unix_rt {
                     if let Some(st) = agy_status.as_ref() {
                         agy.lock().record_hosted_status(st);
                     }
-                    if snapshot_seq > prev_hseq {
-                        sync_history(&hist, (cols, rows), &vt_state_snapshot);
+                    if sseq > prev_hseq {
+                        sync_history(&hist, (cols, rows), &vt);
                     }
-                    *hseq = (*hseq).max(snapshot_seq);
+                    *hseq = (*hseq).max(sseq);
                     if ovf {
                         if let Some(max_s) = pre.iter().map(|(s, _)| *s).max() {
                             *hseq = (*hseq).max(max_s);
@@ -497,36 +482,40 @@ pub(crate) mod unix_rt {
                         replay_history(&hist, &mut hseq, &pre);
                     }
                     drop(hseq);
-                    if let Some((ui, tok)) = overflow_detach {
+                    if let Some((ui, tok)) = ovf_det {
                         ui.detach();
-                        retire_credit_token(core, tok, host_id, &hs);
+                        retire_credit_token(core, tok, hid, &hs);
                         detach_if_alive(conn, hs);
                     }
                 }
                 Ok((
                     ControlResponse::Error {
-                        code:
-                            kaya_pty_protocol::HostErrorCode::NotFound
-                            | kaya_pty_protocol::HostErrorCode::SessionClosed,
+                        code: ErrCode::NotFound | ErrCode::SessionClosed,
                         ..
                     },
                     _,
                 )) => {
-                    core.manager
-                        .unregister_pane_if_match(&pane_id, host_id, &hs);
-                    cleanup_dead_pane_if_same(core, &pane_id, host_id, &hs);
+                    if let Some(p) =
+                        core.inner.lock().panes.get_mut(&pid).filter(|p| {
+                            &p.host_id == hid && p.host_session_id == hs && p.ui_gen == gen
+                        })
+                    {
+                        let _ = reset_pre_ui(p, false);
+                    }
+                    core.manager.unregister_pane_if_match(&pid, hid, &hs);
+                    super::super::hosted_events::on_session_exited(core, hid.clone(), hs, pid);
                 }
                 _ => {
                     let mut g = core.inner.lock();
-                    if let Some(p) = g.panes.get_mut(&pane_id).filter(|p| {
-                        &p.host_id == host_id
+                    if let Some(p) = g.panes.get_mut(&pid).filter(|p| {
+                        &p.host_id == hid
                             && p.host_session_id == hs
-                            && p.ui_gen == expected_gen
+                            && p.ui_gen == gen
                             && p.attaching_ui
                     }) {
                         let _ = reset_pre_ui(p, false);
                     } else {
-                        g.exited_pre_ui.remove(&(host_id.clone(), hs.clone()));
+                        g.exited_pre_ui.remove(&(hid.clone(), hs.clone()));
                     }
                 }
             }
@@ -535,33 +524,71 @@ pub(crate) mod unix_rt {
 
     fn reconnect_live_host_and_reattach_ui(
         core: &Arc<HostedRuntimeCore>,
-        host_id: &HostId,
+        hid: &HostId,
     ) -> Option<Arc<crate::pty_host_client::conn::HostConn>> {
-        {
+        let blocked = || {
             let g = core.inner.lock();
-            if g.is_stopping() || g.cleared_hosts.contains(host_id) {
+            g.is_stopping() || g.cleared_hosts.contains(hid)
+        };
+        if blocked() {
+            return None;
+        }
+        // 严格遵守 `ui_rpc_lock -> connect_gate` 锁序：先在 connect_gate 内双检/重连并完成
+        // 发现过滤与失联退出快照，释放 connect_gate 后再收割孤儿、派发 EOF 并按窗格补发 AttachUi。
+        let (conn, newly_connected, missing_panes) = {
+            let _cg = core.connect_gate.lock();
+            if blocked() {
                 return None;
             }
-        }
-        // 严格遵守 `ui_rpc_lock -> connect_gate` 锁序：先在 connect_gate 内双检/重连，
-        // 释放 connect_gate 后再由唯一 newly_connected 调用方按窗格持 ui_rpc_lock 补发 AttachUi。
-        let (conn, newly_connected) = {
-            let _cg = core.connect_gate.lock();
-            {
-                let g = core.inner.lock();
-                if g.is_stopping() || g.cleared_hosts.contains(host_id) {
-                    return None;
+            let (conn, newly) = match core.manager.conn_for_host(hid) {
+                Some(existing) => (existing, false),
+                None => core.manager.reconnect_live_host(hid)?,
+            };
+            let mut missing = Vec::new();
+            if newly {
+                let alive_ids: HashSet<_> = conn
+                    .initial_sessions
+                    .iter()
+                    .filter(|s| s.alive)
+                    .map(|s| &s.host_session_id)
+                    .collect();
+                let disc: Vec<_> = conn
+                    .initial_sessions
+                    .iter()
+                    .filter(|s| s.alive)
+                    .map(|s| (hid.clone(), s.clone()))
+                    .collect();
+                let keep = super::super::hosted_reconcile::filter_blocked_discoveries(core, disc);
+                let unattached: Vec<_> = {
+                    let g = core.inner.lock();
+                    missing = g
+                        .panes
+                        .values()
+                        .filter(|p| &p.host_id == hid && !alive_ids.contains(&p.host_session_id))
+                        .map(|p| (p.pane_id.clone(), p.host_session_id.clone()))
+                        .collect();
+                    keep.into_iter()
+                        .filter(|(h, s)| {
+                            !g.session_to_pane
+                                .contains_key(&(h.clone(), s.host_session_id.clone()))
+                        })
+                        .collect()
+                };
+                if !unattached.is_empty() {
+                    core.manager.restore_pending(unattached);
                 }
             }
-            match core.manager.conn_for_host(host_id) {
-                Some(existing) => (existing, false),
-                None => core.manager.reconnect_live_host(host_id)?,
-            }
+            (conn, newly, missing)
         };
         if newly_connected {
             #[cfg(test)]
             core.reconnect_dial_count.fetch_add(1, SeqCst);
-            reattach_active_ui_panes_for_host(core, &conn, host_id);
+            for (pid, hs) in missing_panes {
+                core.manager.unregister_pane_if_match(&pid, hid, &hs);
+                super::super::hosted_events::on_session_exited(core, hid.clone(), hs, pid);
+            }
+            super::super::hosted_reconcile::reconcile_pending_orphans(core);
+            reattach_active_ui_panes_for_host(core, &conn, hid);
         }
         Some(conn)
     }

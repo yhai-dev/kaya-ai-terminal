@@ -197,7 +197,7 @@ mod unix_events {
         }
     }
 
-    fn on_session_exited(
+    pub(crate) fn on_session_exited(
         core: &Arc<HostedRuntimeCore>,
         host_id: HostId,
         hs: HostSessionId,
@@ -320,7 +320,7 @@ mod unix_events {
 }
 
 #[cfg(unix)]
-pub(crate) use unix_events::build_event_router;
+pub(crate) use unix_events::{build_event_router, on_session_exited};
 #[cfg(all(test, unix))]
 pub(crate) use unix_events::{handle_host_event, on_agy_query_with};
 
