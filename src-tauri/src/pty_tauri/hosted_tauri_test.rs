@@ -4091,6 +4091,196 @@ fn l8_end_to_end_reboot_recovery_through_pty_state_default_rollout() {
 }
 
 #[test]
+fn live_host_auto_reconnects_on_concurrent_write_and_manual_cancel_and_preserves_dead_host_degraded(
+) {
+    use base64::Engine as _;
+    use tauri::Listener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sha = "e".repeat(64);
+    let (paths, host) = start_host(&tmp, "auto-reconn", &sha);
+
+    let app = tauri::test::mock_app();
+    let events: Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ev_sink = Arc::clone(&events);
+    let _listen = app.listen("shell:output", move |ev| {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(ev.payload()) {
+            ev_sink.lock().unwrap().push(v);
+        }
+    });
+
+    let st = mk_state();
+    st.install_hosted_runtime(new_rt(paths.clone(), &sha));
+
+    let create_pane = |pane_id: &str| {
+        try_create_or_attach_hosted_session(
+            &st,
+            app.handle(),
+            &CreateSessionArgs {
+                shell: Some("/bin/sh".into()),
+                cwd: Some(tmp.path().to_string_lossy().into_owned()),
+                cols: Some(80),
+                rows: Some(24),
+                tab_id: Some(pane_id.into()),
+                scrollback_persistence: Some(true),
+                launch: None,
+            },
+            80,
+            24,
+        )
+        .expect("hosted create")
+        .unwrap()
+    };
+    let c1 = create_pane("pane-auto-rec-1");
+    let c2 = create_pane("pane-auto-rec-2");
+
+    let (w1, dom1) = {
+        let s = st.sessions.lock();
+        let e = s.iter().find(|e| e.session.id == c1.session_id).unwrap();
+        (e.session.writer.clone(), Arc::clone(&e.domain))
+    };
+    let w2 = {
+        let s = st.sessions.lock();
+        s.iter()
+            .find(|e| e.session.id == c2.session_id)
+            .unwrap()
+            .session
+            .writer
+            .clone()
+    };
+    let core = Arc::clone(st.hosted().core.as_ref().unwrap());
+    let host_id = host.host_id.clone();
+
+    // 1. Simulate HostConn transport drop while HostServer stays alive.
+    core.manager
+        .conn_for_host(&host_id)
+        .expect("initial conn")
+        .close_client();
+    assert!(core.manager.conn_for_host(&host_id).is_none());
+
+    // 2. Concurrent WriteInput across two panes must idempotently reconnect ONCE and reattach UI
+    //    so both writes succeed AND both panes resume receiving live stdout events.
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let (b1, b2) = (Arc::clone(&barrier), Arc::clone(&barrier));
+    let t1 = std::thread::spawn(move || {
+        b1.wait();
+        let mut guard = w1.lock();
+        guard
+            .write_all(b"printf 'AUTO_RECONN_P1_OK\\r\\n'\r")
+            .and_then(|()| guard.flush())
+    });
+    let t2 = std::thread::spawn(move || {
+        b2.wait();
+        let mut guard = w2.lock();
+        guard
+            .write_all(b"printf 'AUTO_RECONN_P2_OK\\r\\n'\r")
+            .and_then(|()| guard.flush())
+    });
+    t1.join()
+        .unwrap()
+        .expect("pane 1 write must auto-reconnect");
+    t2.join()
+        .unwrap()
+        .expect("pane 2 write must reuse live conn");
+
+    // Concurrent multi-pane writes must dial ONCE and issue AttachUi ONCE per active pane (zero storm).
+    assert_eq!(core.reconnect_dial_count.load(SeqCst), 1);
+    assert_eq!(core.reconnect_attach_ui_count.load(SeqCst), 2);
+    let restored_conn = core.manager.conn_for_host(&host_id).expect("restored conn");
+    let (reused, newly) = core.manager.reconnect_live_host(&host_id).expect("reuse");
+    assert!(
+        !newly,
+        "reconnect_live_host must report newly=false when conn already live"
+    );
+    assert!(Arc::ptr_eq(&restored_conn, &reused));
+
+    let decoded_for = |sid: &str| -> String {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|v| {
+                v["session_id"].as_str() == Some(sid) && v["kind"].as_str() == Some("stdout")
+            })
+            .filter_map(|v| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(v["data"].as_str()?)
+                    .ok()
+            })
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .collect()
+    };
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            decoded_for(&c1.session_id).contains("AUTO_RECONN_P1_OK")
+                && decoded_for(&c2.session_id).contains("AUTO_RECONN_P2_OK")
+        }),
+        "both active UI panes must resume streaming output after live-host auto-reconnect"
+    );
+
+    // 3. Quarantined domain + dropped HostConn -> manual_cancel (\x03) auto-reconnects and clears quarantine.
+    dom1.quarantine_user_input();
+    assert!(dom1.is_quarantined());
+    core.manager
+        .conn_for_host(&host_id)
+        .expect("reconnected conn")
+        .close_client();
+    assert!(core.manager.conn_for_host(&host_id).is_none());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut cancel_ticket = dom1.enqueue_user_sequenced(1, true, 0).unwrap();
+    let w1_again = {
+        let s = st.sessions.lock();
+        s.iter()
+            .find(|e| e.session.id == c1.session_id)
+            .unwrap()
+            .session
+            .writer
+            .clone()
+    };
+    {
+        let _lease = cancel_ticket.acquire_until(deadline).unwrap();
+        cancel_ticket
+            .write_until(&w1_again, b"\x03", deadline, "1:1")
+            .expect("manual Ctrl+C recovery must succeed after live-host reconnect");
+    }
+    cancel_ticket.finish(true);
+    assert!(
+        !dom1.is_quarantined(),
+        "quarantine must clear once manual Ctrl+C succeeds on reconnected host"
+    );
+
+    // 4. Cleared host must NOT auto-reconnect even while HostServer is still alive.
+    core.manager
+        .conn_for_host(&host_id)
+        .expect("conn before clear")
+        .close_client();
+    core.inner.lock().cleared_hosts.push_front(host_id.clone());
+    let cleared_err = w1_again.lock().write_all(b"y").unwrap_err();
+    assert!(
+        cleared_err.to_string().contains("pty_host_disconnected"),
+        "cleared host must refuse reconnect, got: {cleared_err}"
+    );
+    assert_eq!(core.reconnect_dial_count.load(SeqCst), 2);
+    core.inner.lock().cleared_hosts.retain(|h| h != &host_id);
+
+    // 5. Genuinely dead HostServer must NOT fake-reconnect: write fails disconnected and pane_domain stays None.
+    host.request_shutdown();
+    assert!(wait_until(Duration::from_secs(5), || {
+        core.manager.conn_for_host(&host_id).is_none()
+    }));
+    let dead_err = w1_again.lock().write_all(b"x").unwrap_err();
+    assert!(
+        dead_err.to_string().contains("pty_host_disconnected"),
+        "dead host must fail with pty_host_disconnected, got: {dead_err}"
+    );
+    assert!(st.hosted().pane_domain("pane-auto-rec-1").is_none());
+
+    st.detach_hosted_clients();
+}
+
+#[test]
 fn same_domain_gui_rotation_resets_high_water_when_clean_and_preserves_quarantine_when_isolated() {
     let tmp = tempfile::tempdir().unwrap();
     let sha = "f".repeat(64);

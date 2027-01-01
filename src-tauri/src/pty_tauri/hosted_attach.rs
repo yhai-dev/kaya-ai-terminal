@@ -7,7 +7,8 @@ mod unix_attach {
     use super::super::{
         hosted::{
             unix_rt::{
-                make_hosted_writer, retire_credit_token, HostedPaneState, HostedRuntimeCore,
+                make_hosted_writer_for_core, retire_credit_token, HostedPaneState,
+                HostedRuntimeCore,
             },
             HostedBackendAttached,
         },
@@ -85,8 +86,8 @@ mod unix_attach {
             PaneWriteDomain::new(),
         );
         let owner_id = domain.registration_id().to_owned();
-        let writer = make_hosted_writer(
-            &core.manager,
+        let writer = make_hosted_writer_for_core(
+            core,
             spec.host_id.clone(),
             spec.hs.clone(),
             Arc::clone(&alive),
