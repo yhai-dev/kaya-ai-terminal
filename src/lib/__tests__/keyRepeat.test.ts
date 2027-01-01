@@ -157,6 +157,33 @@ describe("KeyRepeatManager", () => {
     expect(writes).toEqual(["h", "h", "h", "h"]);
     fast.stopAll();
   });
+
+  it("write 回调内同步调用 stopAll 不得泄漏 setInterval(重入竞态回归)", () => {
+    const selfStopping = new KeyRepeatManager({
+      write: (k) => {
+        writes.push(k);
+        selfStopping.stopAll();
+      },
+    });
+    selfStopping.start("r", "KeyR");
+    vi.advanceTimersByTime(500); // initial tick 触发并在 write 内 stopAll
+    expect(writes).toEqual(["r"]);
+    expect(selfStopping.heldCount).toBe(0);
+    expect(vi.getTimerCount()).toBe(0); // 不得泄漏残留 setInterval
+    vi.advanceTimersByTime(2000); // 不得有泄漏的 interval 持续写入
+    expect(writes).toEqual(["r"]);
+    expect(selfStopping.heldCount).toBe(0);
+  });
+
+  it("不对称缺失 e.code(start 无 code、stop 带 code)仍能停止 repeat", () => {
+    manager.start("r", "");
+    vi.advanceTimersByTime(500 + 33);
+    expect(writes).toEqual(["r", "r"]);
+    manager.stop("r", "KeyR");
+    expect(manager.heldCount).toBe(0);
+    vi.advanceTimersByTime(2000);
+    expect(writes).toEqual(["r", "r"]);
+  });
 });
 
 // ─── createKeyRepeatManager 平台门控(Windows 移植 Phase 3b)────────────

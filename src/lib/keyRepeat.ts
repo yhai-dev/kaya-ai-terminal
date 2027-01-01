@@ -49,6 +49,7 @@ type RepeatHandle = {
   initialTimeoutId: ReturnType<typeof setTimeout>;
   /** -1 哨兵:initial timeout 还没触发,interval 未启动 */
   intervalId: ReturnType<typeof setTimeout> | -1;
+  code?: string;
 };
 
 export class KeyRepeatManager {
@@ -98,19 +99,21 @@ export class KeyRepeatManager {
       // timer 已被 stop/stopAll 清掉 → no-op
       if (this.held.get(id)?.initialTimeoutId !== initialTimeoutId) return;
       this.write(key);
+      // write 回调可能同步调用 stop/stopAll:必须复验代次再建 interval,防止泄漏永驻定时器
+      const h = this.held.get(id);
+      if (!h || h.initialTimeoutId !== initialTimeoutId) return;
       const intervalId = setInterval(() => {
         if (this.held.get(id)?.intervalId === intervalId) {
           this.write(key);
         }
       }, this.tickMs);
-      const h = this.held.get(id);
-      if (h) h.intervalId = intervalId;
+      h.intervalId = intervalId;
     }, this.initialDelayMs);
 
-    this.held.set(id, { initialTimeoutId, intervalId: -1 });
+    this.held.set(id, { initialTimeoutId, intervalId: -1, code });
   }
 
-  /** keyup 时停止对应键。未 held 的键是 no-op;但若 keyup 缺 e.code 且
+  /** keyup 时停止对应键。未 held 的键是 no-op;但若 keyup 或 held 键缺 e.code 且
    * 匹配 miss 时兜底 stopAll(见下方实现注释),不再是纯 no-op。
    *  @param code 物理键码(e.code)。缺省/为空时用 key 做标识(向后兼容)。 */
   stop(key: string, code?: string): void {
@@ -124,13 +127,9 @@ export class KeyRepeatManager {
       this.held.delete(id);
       return;
     }
-    // 兜底:primary 匹配 miss 且本次 keyup 没有 e.code(虚拟键盘 / 某些
-    // IME 路径 e.code 恒为空)→ 标识退化成 Shift 敏感的 e.key,先松 Shift
-    // 时 keyup 的 key 大小写变了匹配不上 → runaway(review round 补强)。
-    // 安全前提:start 会 stopAll,held 最多 1 个;物理键盘上非 held 键的
-    // keyup 必然带非空 code,所以"空 code 的 miss"只可能是那个 held 键的
-    // 身份漂移 → 全清不会误杀别的键。
-    if (!code && this.held.size > 0) {
+    // 兜底:primary 匹配 miss 且 keyup 或 held 任一侧缺 e.code(虚拟键盘 /
+    // IME 路径 e.code 为空或单侧不对称缺失)→ 全清避免身份漂移引发 runaway。
+    if (this.held.size > 0 && (!code || [...this.held.values()].some((h) => !h.code))) {
       this.stopAll();
     }
   }

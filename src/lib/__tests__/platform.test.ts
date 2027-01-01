@@ -175,6 +175,21 @@ describe("windowsClipboardCombo(Ctrl+C/V 剪贴板组合)", () => {
     // 无 Ctrl 的纯字母不拦
     expect(windowsClipboardCombo(ev({ key: "c" }), true)).toBe(null);
   });
+  it("Windows:中文 IME 下 Process/\\x03 + KeyC 与 isManualCtrlCEvent 对齐(有选区 copy,无选区 null,Dvorak Ctrl+j 不误判)", () => {
+    stubPlatform("win32");
+    expect(
+      windowsClipboardCombo(ev({ key: "Process", code: "KeyC", ctrlKey: true }), true),
+    ).toBe("copy");
+    expect(
+      windowsClipboardCombo(ev({ key: "Process", code: "KeyC", ctrlKey: true }), false),
+    ).toBe(null);
+    expect(
+      windowsClipboardCombo(ev({ key: "\x03", code: "KeyC", ctrlKey: true }), true),
+    ).toBe("copy");
+    expect(
+      windowsClipboardCombo(ev({ key: "j", code: "KeyC", ctrlKey: true }), true),
+    ).toBe(null);
+  });
 });
 
 describe("keychainTransientText(keychain/凭据管理器 transient 文案)", () => {

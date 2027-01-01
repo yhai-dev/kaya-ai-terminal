@@ -18,6 +18,7 @@
 
 import i18n from "i18next";
 import { detectOsFlavor } from "./runShellPolicy";
+import { isManualCtrlCEvent } from "./terminalKeys";
 
 /** 当前是否 macOS。Windows 移植前全前端隐式假设 true。 */
 export function isMacPlatform(): boolean {
@@ -127,13 +128,15 @@ export function appHotkeyDigit(
 export type WindowsClipboardCombo = "copy" | "paste";
 
 export function windowsClipboardCombo(
-  e: Pick<HotkeyEventLike, "key" | "ctrlKey" | "altKey" | "metaKey">,
+  e: Pick<HotkeyEventLike, "key" | "ctrlKey" | "altKey" | "metaKey"> & {
+    code?: string;
+  },
   hasSelection: boolean,
 ): WindowsClipboardCombo | null {
   if (isMacPlatform()) return null;
   if (!e.ctrlKey || e.altKey || e.metaKey) return null;
+  if (isManualCtrlCEvent(e)) return hasSelection ? "copy" : null;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-  if (k === "c") return hasSelection ? "copy" : null;
   if (k === "v") return "paste";
   return null;
 }
