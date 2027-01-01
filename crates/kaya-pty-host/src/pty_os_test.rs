@@ -555,3 +555,55 @@ fn pty_writer_multi_chunk_roundtrip_drop_no_eot_and_slave_close_eio_pollhup() {
     assert!(t0.elapsed() < Duration::from_secs(2));
     let _ = child2.wait();
 }
+
+#[cfg(unix)]
+#[test]
+fn write_pty_with_timeout_returns_timeout_on_full_pty_buffer_without_hanging() {
+    use crate::pty_os::{write_pty_with_timeout, PTY_WRITE_TIMEOUT};
+
+    assert!(
+        PTY_WRITE_TIMEOUT < Duration::from_secs(5),
+        "default PTY write timeout must stay strictly below client DEFAULT_RPC_TIMEOUT (5s)"
+    );
+
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let (wake_rx, _wake_tx) = make_wake_pipe().unwrap();
+    let mut writer = make_pty_writer(pair.master.as_ref(), &wake_rx).unwrap();
+
+    let mut cmd = CommandBuilder::new("/bin/sh");
+    cmd.args(["-c", "stty -icanon -echo; printf 'R'; sleep 10"]);
+    let mut child = pair.slave.spawn_command(cmd).unwrap();
+    drop(pair.slave);
+    let mut rdr = pair.master.try_clone_reader().unwrap();
+    let mut ready = [0u8; 1];
+    let dl = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < dl && !matches!(rdr.read(&mut ready), Ok(1)) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let t0 = Instant::now();
+    let res = write_pty_with_timeout(
+        &mut writer,
+        &vec![b'z'; 128 * 1024],
+        Duration::from_millis(120),
+    );
+    let elapsed = t0.elapsed();
+    assert_eq!(res, Err(HostErrorCode::Timeout));
+    assert!(
+        elapsed >= Duration::from_millis(80) && elapsed < Duration::from_secs(2),
+        "write_pty_with_timeout must return Timeout promptly: elapsed={elapsed:?}"
+    );
+
+    drop(writer);
+    let _ = child.kill();
+    flush_pty(pair.master.as_ref());
+    drop(pair.master);
+    let _ = child.wait();
+}

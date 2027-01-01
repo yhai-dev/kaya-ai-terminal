@@ -652,6 +652,19 @@ impl PaneWriteDomain {
             .input_high_water
     }
 
+    /// 同域切换前端 GUI `session_id` 时的有条件高水位重置：
+    /// 仅在域未隔离、无在途写且输入队列为空时清空 `input_high_water`，
+    /// 使新 GUI `session_id` 从 `seq=0` 起步时不因旧高水位误自隔离；
+    /// 其余任意状态严格 no-op，不削弱隔离围栏与序号单调性。
+    pub fn reset_input_sequence_for_session_rotation(&self) -> bool {
+        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.quarantined || state.in_flight != 0 || !state.user_queue.is_empty() {
+            return false;
+        }
+        state.input_high_water = None;
+        true
+    }
+
     /// 只读隔离态查询(2026-11-16,#187 review I1):`write_to_shell` 的回包
     /// 必须报告域**此刻**是否隔离 —— 「干净拒绝」只说明本次没新增隔离,
     /// 域此前已被隔离时仍然需要独立手动 Ctrl+C 才能恢复。
@@ -1715,5 +1728,46 @@ mod l256_tests {
         assert!(!domain_b.is_quarantined());
         assert!(domain_b.inner.state.lock().unwrap().user_queue.is_empty());
         assert_eq!(&*sink_b.lock().unwrap(), b"\x03");
+    }
+
+    #[test]
+    fn reset_input_sequence_for_session_rotation_resets_only_when_clean() {
+        let domain = PaneWriteDomain::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        let writer = recorder(sink);
+
+        // 1. Clean domain with advanced high_water -> resets to None so new GUI sid starts at seq=0.
+        let mut t0 = domain.enqueue_user_sequenced(1, false, 0).unwrap();
+        {
+            let _g = t0.acquire_until(deadline).unwrap();
+            t0.write_until(&writer, b"a", deadline, "1:1").unwrap();
+        }
+        t0.finish(true);
+        assert_eq!(domain.input_high_water(), Some(0));
+        assert!(domain.reset_input_sequence_for_session_rotation());
+        assert_eq!(domain.input_high_water(), None);
+        let mut t_fresh = domain.enqueue_user_sequenced(1, false, 0).unwrap();
+        t_fresh.finish(true);
+        assert!(!domain.is_quarantined());
+        assert_eq!(domain.input_high_water(), Some(0));
+
+        // 2. Non-empty user_queue -> strict no-op.
+        let mut queued = domain.enqueue_user_sequenced(1, false, 1).unwrap();
+        assert!(!domain.reset_input_sequence_for_session_rotation());
+        assert_eq!(domain.input_high_water(), Some(1));
+        queued.finish(true);
+
+        // 3. In-flight OS write -> strict no-op.
+        domain.inner.begin_job();
+        assert!(!domain.reset_input_sequence_for_session_rotation());
+        assert_eq!(domain.input_high_water(), Some(1));
+        domain.inner.finish_job();
+
+        // 4. Quarantined domain -> strict no-op, quarantine & high_water both preserved.
+        domain.quarantine_user_input();
+        assert!(!domain.reset_input_sequence_for_session_rotation());
+        assert!(domain.is_quarantined());
+        assert_eq!(domain.input_high_water(), Some(1));
     }
 }
