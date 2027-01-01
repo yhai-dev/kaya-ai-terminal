@@ -2,7 +2,7 @@
 name = "kaya"
 # version 必须与 src-tauri/tauri.conf.json::version 同步,以及顶层 package.json::version。
 # CI 在 lint-rust 任务里加了同步校验(2026-06-28 round-56 spec)。改版本三处一起改。
-version = "4.0.0-rc.2"
+version = "4.0.0-rc.3"
 description = "Kaya — The AI terminal built for AI developers"
 authors.workspace = true
 license-file.workspace = true

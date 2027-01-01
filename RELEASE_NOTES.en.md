@@ -3,6 +3,13 @@
 > User-facing release notes in descending version order. Chinese edition: `RELEASE_NOTES.md`.
 > Note: Official signed and notarized Kaya desktop installers are published for macOS Universal (Apple silicon + Intel).
 
+## v4.0.0-rc.3 (2027-01-01)
+
+**🐛 Fixes**
+
+- **Terminal key-repeat runaway & IME manual `Ctrl+C`**. Prevented synthetic key-repeat loops from running away across focus and input state transitions, enabled manual `Ctrl+C` interruption during active IME composition, and aligned Windows selection copy with IME manual `Ctrl+C` detection.
+- **Background PTY host (`kaya-pty-host`) write bounds & live auto-reconnect**. Bounded PTY writes, preserved framing across mid-frame IPC read slices, reset clean GUI rotation high-water marks, and added automatic live host reconnection on `WriteInput` with active pane reattachment, EOF emission for disconnect-exited panes, and pending orphan reconciliation.
+
 ## v4.0.0-rc.2 (2026-12-30)
 
 **✨ New**

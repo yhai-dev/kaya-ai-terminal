@@ -2,6 +2,18 @@
 
 > 版本号倒序排列。版本号在 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src-tauri/tauri.intl.conf.json`、`src-tauri/tauri.intl.dev.conf.json` 与 `Cargo.lock` 之间保持同步。
 
+## v4.0.0-rc.3（2027-01-01）
+
+### 终端输入与 IME 修复
+
+- 修复合成按键连发失控（synthetic key-repeat runaway）问题，在失焦、切窗或输入状态切换时可靠收敛连发状态。
+- 允许在 IME 组合态下手动触发 `Ctrl+C` 中断，并同步对齐 Windows 选区复制与 IME 手动 `Ctrl+C` 判定逻辑。
+
+### 后台终端宿主（`kaya-pty-host`）可靠性增强
+
+- 为 `kaya-pty-host` 与 `pane_writer` 增加有界 PTY 写入保护，修复跨 IPC 分片读取（mid-frame read slices）时的帧解析中断，并在 GUI 干净轮换后重置高水位标记。
+- 支持在 `WriteInput` 遇到瞬时传输断开后自动重连存活的 `kaya-pty-host` 并重新挂载活跃 UI 窗格；断连期间已退出的窗格补发 EOF 并在重连时对账清理孤儿会话。
+
 ## v4.0.0-rc.2（2026-12-30）
 
 ### 公开源码发布（ELv2）
