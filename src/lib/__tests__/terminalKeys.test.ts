@@ -5,7 +5,7 @@
 // 用 KeyboardEventLike 纯对象构造,不需要 jsdom 的 KeyboardEvent。
 
 import { describe, it, expect } from "vitest";
-import { encodeKey, controlChar } from "../terminalKeys";
+import { encodeKey, controlChar, isManualCtrlCEvent } from "../terminalKeys";
 import type { KeyboardEventLike } from "../terminalKeys";
 
 /** 构造一个最小的 KeyboardEventLike,默认值覆盖 95% 场景 */
@@ -520,5 +520,38 @@ describe("controlChar — direct unit tests", () => {
   it("空字符串 / 多字符 → null", () => {
     expect(controlChar("")).toBeNull();
     expect(controlChar("ab")).toBeNull();
+  });
+});
+
+describe("isManualCtrlCEvent & encodeKey — IME 态 Ctrl+C 解除隔离逃逸", () => {
+  it.each([
+    { label: "标准 Ctrl+c", key: "c", code: "KeyC", keyCode: 67, isComposing: false },
+    { label: "Ctrl+C 大写", key: "C", code: "KeyC", keyCode: 67, isComposing: false },
+    { label: "中文 IME Process + KeyC", key: "Process", code: "KeyC", keyCode: 229, isComposing: true },
+    { label: "控制字符 \\x03 + KeyC", key: "\x03", code: "KeyC", keyCode: 67, isComposing: false },
+    { label: "IME Unidentified + KeyC", key: "Unidentified", code: "KeyC", keyCode: 229, isComposing: false },
+  ])("$label → isManualCtrlCEvent=true 且 encodeKey 发送 \\x03", (overrides) => {
+    const e = ev({ ctrlKey: true, ...overrides });
+    expect(isManualCtrlCEvent(e)).toBe(true);
+    expect(encodeKey(e)).toEqual({ kind: "send", data: "\x03" });
+  });
+
+  it("非 QWERTY 布局(如 Dvorak Ctrl+j 落在物理 KeyC)不得误判为 Ctrl+C", () => {
+    const e = ev({ ctrlKey: true, key: "j", code: "KeyC" });
+    expect(isManualCtrlCEvent(e)).toBe(false);
+    expect(encodeKey(e)).toEqual({ kind: "send", data: "\x0a" });
+  });
+
+  it("无 Ctrl 的 Process / 带 Alt 或 Meta 修饰的 Ctrl+C 均不视为手动 Ctrl+C", () => {
+    expect(isManualCtrlCEvent(ev({ key: "Process", code: "KeyC", ctrlKey: false }))).toBe(false);
+    expect(encodeKey(ev({ key: "Process", code: "KeyC", ctrlKey: false }))).toEqual({
+      kind: "passthrough",
+    });
+    expect(isManualCtrlCEvent(ev({ key: "c", code: "KeyC", ctrlKey: true, altKey: true }))).toBe(
+      false,
+    );
+    expect(isManualCtrlCEvent(ev({ key: "c", code: "KeyC", ctrlKey: true, metaKey: true }))).toBe(
+      false,
+    );
   });
 });

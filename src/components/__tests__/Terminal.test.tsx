@@ -2880,6 +2880,179 @@ describe("Terminal — 合成 key repeat (WKWebView 长按兜底)", () => {
       vi.useRealTimers();
     }
   });
+
+  it("长按中按下 Meta / Backspace / Enter / Escape → 立即停止旧键连发(astrrrr 回归)", async () => {
+    const { getByTestId } = renderTerminal();
+    await waitFor(() => expect(getByTestId("terminal-overlay")).toBeTruthy());
+    const overlay = getByTestId("terminal-overlay") as HTMLTextAreaElement;
+    overlay.focus();
+    vi.useFakeTimers();
+    try {
+      for (const interrupt of [
+        { key: "Meta", code: "MetaLeft", metaKey: true },
+        { key: "Backspace", code: "Backspace" },
+        { key: "Enter", code: "Enter" },
+        { key: "Escape", code: "Escape" },
+      ]) {
+        invokeMock.mockClear();
+        dispatchKey(overlay, { key: "r", code: "KeyR" });
+        vi.advanceTimersByTime(500 + 33);
+        expect(getWriteData()).toEqual(["r", "r"]);
+        // 模拟 macOS AppKit 在 Meta/切键时丢掉 KeyR keyup
+        dispatchKey(overlay, interrupt);
+        const afterInterrupt = getWriteData();
+        vi.advanceTimersByTime(1000);
+        expect(getWriteData()).toEqual(afterInterrupt);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("丢 keyup 后同键新非 repeat 按下(repeat=false)不被吞且先清旧 repeat;repeat=true 尾帧不重武装", async () => {
+    const { getByTestId } = renderTerminal();
+    await waitFor(() => expect(getByTestId("terminal-overlay")).toBeTruthy());
+    const overlay = getByTestId("terminal-overlay") as HTMLTextAreaElement;
+    overlay.focus();
+    invokeMock.mockClear();
+    vi.useFakeTimers();
+    try {
+      dispatchKey(overlay, { key: "r", code: "KeyR" });
+      vi.advanceTimersByTime(500 + 33);
+      expect(getWriteData()).toEqual(["r", "r"]);
+      // 模拟丢 keyup 后再次按下 r(repeat=false):不得被当成重复帧 preventDefault
+      const freshEv = new KeyboardEvent("keydown", {
+        key: "r",
+        code: "KeyR",
+        repeat: false,
+        bubbles: true,
+        cancelable: true,
+      });
+      overlay.dispatchEvent(freshEv);
+      expect(freshEv.defaultPrevented).toBe(false);
+      // 停止后迟到的 repeat=true 帧不得重新启动 repeat
+      window.dispatchEvent(new Event("blur"));
+      const trailingRepeat = new KeyboardEvent("keydown", {
+        key: "r",
+        code: "KeyR",
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      overlay.dispatchEvent(trailingRepeat);
+      vi.advanceTimersByTime(1000);
+      expect(getWriteData()).toEqual(["r", "r"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("写回调守卫命中(document.hasFocus=false 或 hidden)→ stopAll,恢复焦点后不得死灰复燃", async () => {
+    const { getByTestId } = renderTerminal();
+    await waitFor(() => expect(getByTestId("terminal-overlay")).toBeTruthy());
+    const overlay = getByTestId("terminal-overlay") as HTMLTextAreaElement;
+    overlay.focus();
+    invokeMock.mockClear();
+    vi.useFakeTimers();
+    const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      dispatchKey(overlay, { key: "r", code: "KeyR" });
+      vi.advanceTimersByTime(500);
+      expect(getWriteData()).toEqual(["r"]);
+      // 模拟 native 面板(Spotlight / Emoji / accent popover)拿走系统焦点但不发 blur
+      hasFocusSpy.mockReturnValue(false);
+      vi.advanceTimersByTime(66);
+      expect(getWriteData()).toEqual(["r"]);
+      // 恢复系统焦点后,旧 timer 已被 stopAll 彻底清除,不得继续狂吐 r
+      hasFocusSpy.mockReturnValue(true);
+      vi.advanceTimersByTime(1000);
+      expect(getWriteData()).toEqual(["r"]);
+    } finally {
+      hasFocusSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("writeToShell 拒绝(如写域隔离)→ 立即停止 30Hz key repeat,不再持续轰炸", async () => {
+    const { getByTestId } = renderTerminal();
+    await waitFor(() => expect(getByTestId("terminal-overlay")).toBeTruthy());
+    const overlay = getByTestId("terminal-overlay") as HTMLTextAreaElement;
+    overlay.focus();
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd, payload) => {
+      if (cmd !== "write_to_shell") return undefined;
+      const p = payload as {
+        args: { input_sequence: string };
+        completion: { onmessage: (value: unknown) => void };
+      };
+      p.completion.onmessage({
+        code: "write_domain_busy",
+        high_water: p.args.input_sequence,
+        quarantine: true,
+      });
+      return undefined;
+    });
+    vi.useFakeTimers();
+    try {
+      dispatchKey(overlay, { key: "r", code: "KeyR" });
+      vi.advanceTimersByTime(500); // 仅发出首个 initial tick
+      await Promise.resolve();
+      await Promise.resolve();
+      const afterFirstFail = getWriteData().length;
+      expect(afterFirstFail).toBe(1);
+      vi.advanceTimersByTime(1000); // 失败后已 stopAll,不得继续 30Hz 发写
+      expect(getWriteData().length).toBe(afterFirstFail);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("visibilitychange(hidden) / mousedown / contextmenu / paste / Meta keyup 均停止连发", async () => {
+    const { getByTestId } = renderTerminal();
+    await waitFor(() => expect(getByTestId("terminal-overlay")).toBeTruthy());
+    const overlay = getByTestId("terminal-overlay") as HTMLTextAreaElement;
+    overlay.focus();
+    vi.useFakeTimers();
+    const hiddenDesc = Object.getOwnPropertyDescriptor(document, "hidden");
+    let hiddenVal = false;
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => hiddenVal,
+    });
+    try {
+      const triggers: Array<[string, () => void]> = [
+        [
+          "visibilitychange",
+          () => {
+            hiddenVal = true;
+            document.dispatchEvent(new Event("visibilitychange"));
+            hiddenVal = false;
+          },
+        ],
+        ["pagehide", () => window.dispatchEvent(new Event("pagehide"))],
+        ["mousedown", () => window.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))],
+        ["contextmenu", () => window.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }))],
+        ["paste", () => overlay.dispatchEvent(new Event("paste", { bubbles: true }))],
+        [
+          "Meta keyup",
+          () => window.dispatchEvent(new KeyboardEvent("keyup", { key: "Meta", code: "MetaLeft", bubbles: true })),
+        ],
+      ];
+      for (const [label, trigger] of triggers) {
+        invokeMock.mockClear();
+        dispatchKey(overlay, { key: "r", code: "KeyR" });
+        vi.advanceTimersByTime(500 + 33);
+        expect(getWriteData(), label).toEqual(["r", "r"]);
+        trigger();
+        vi.advanceTimersByTime(1000);
+        expect(getWriteData(), label).toEqual(["r", "r"]);
+      }
+    } finally {
+      if (hiddenDesc) Object.defineProperty(document, "hidden", hiddenDesc);
+      else Reflect.deleteProperty(document, "hidden");
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("Terminal — IME input overlay (beforeinput → writeToShell)", () => {
@@ -8395,6 +8568,48 @@ describe("Terminal — 写域忙的恢复路径文案", () => {
     await typeOnce();
     const catalog = terminalCatalog();
     expect(await waitToast()).toBe(catalog["writeDomainBusy"]);
+  });
+
+  it("中文 IME composing / keyCode=229 / Process 下按 Ctrl+C 仍透传 \\x03 + manual_cancel=true", async () => {
+    const { getByTestId } = renderTerminal();
+    await waitFor(() => expect(getByTestId("terminal-overlay")).toBeTruthy());
+    const overlay = getByTestId("terminal-overlay") as HTMLTextAreaElement;
+    overlay.focus();
+
+    // 1. composing 态下的 Ctrl+C(key="Process", keyCode=229, code="KeyC")
+    dispatchKey(overlay, { key: "n", code: "KeyN" });
+    dispatchComposition(overlay, "compositionstart", "");
+    dispatchComposition(overlay, "compositionupdate", "ni");
+    invokeMock.mockClear();
+    const composingCtrlC = dispatchKey(overlay, {
+      key: "Process",
+      code: "KeyC",
+      keyCode: 229,
+      ctrlKey: true,
+      isComposing: true,
+    });
+    expect(composingCtrlC.defaultPrevented).toBe(true);
+    expect(getWriteData()).toEqual(["\x03"]);
+    const call1 = invokeMock.mock.calls.find(([cmd]) => cmd === "write_to_shell");
+    expect(call1?.[1]).toMatchObject({ args: { data: "\x03", manual_cancel: true } });
+
+    // 2. idle 态下 IME 仍发 keyCode=229 + key="Process" + Ctrl+KeyC
+    invokeMock.mockClear();
+    const idle229CtrlC = dispatchKey(overlay, {
+      key: "Process",
+      code: "KeyC",
+      keyCode: 229,
+      ctrlKey: true,
+    });
+    expect(idle229CtrlC.defaultPrevented).toBe(true);
+    expect(getWriteData()).toEqual(["\x03"]);
+    const call2 = invokeMock.mock.calls.find(([cmd]) => cmd === "write_to_shell");
+    expect(call2?.[1]).toMatchObject({ args: { data: "\x03", manual_cancel: true } });
+
+    // 3. 普通 keyCode=229(无 Ctrl)仍被 229 守卫吞掉,不影响正常中文输入
+    invokeMock.mockClear();
+    dispatchKey(overlay, { key: "Process", code: "KeyC", keyCode: 229 });
+    expect(getWriteData()).toEqual([]);
   });
 });
 

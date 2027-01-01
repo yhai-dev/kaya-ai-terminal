@@ -1099,3 +1099,48 @@ describe("imeState — Windows 形态(Phase 3b 平台门控)", () => {
     expect(dup.action).toBe("passthrough");
   });
 });
+
+describe("imeState — composing 态下手动 Ctrl+C 逃逸", () => {
+  const composing: ImState = {
+    kind: "composing",
+    lastData: "nihao",
+    beforeinputWrote: false,
+  };
+
+  it.each([
+    { label: "标准 Ctrl+c", key: "c", code: "KeyC" },
+    { label: "IME Process + KeyC", key: "Process", code: "KeyC" },
+    { label: "控制字符 \\x03 + KeyC", key: "\x03", code: "KeyC" },
+  ])("composing + $label → passthrough 并回到 idle(允许手动 Ctrl+C 解除隔离)", ({ key, code }) => {
+    const r = decide(composing, {
+      type: "keydown",
+      key,
+      code,
+      isComposing: true,
+      modifiers: { ctrl: true, meta: false, alt: false },
+    });
+    expect(r.action).toBe("passthrough");
+    expect(r.nextState).toEqual({
+      kind: "idle",
+      lastData: "",
+      hasUserActivity: false,
+    });
+  });
+
+  it("composing + 非 Ctrl+C(Ctrl+a / 无 Ctrl 的 Process / Dvorak Ctrl+j@KeyC)仍 swallow", () => {
+    for (const evt of [
+      { key: "a", code: "KeyA", modifiers: { ctrl: true, meta: false, alt: false } },
+      { key: "Process", code: "KeyC", modifiers: { ctrl: false, meta: false, alt: false } },
+      { key: "j", code: "KeyC", modifiers: { ctrl: true, meta: false, alt: false } },
+      { key: "c", code: "KeyC", modifiers: { ctrl: true, meta: false, alt: true } },
+    ]) {
+      const r = decide(composing, {
+        type: "keydown",
+        isComposing: true,
+        ...evt,
+      });
+      expect(r.action).toBe("swallow");
+      expect(r.nextState).toEqual(composing);
+    }
+  });
+});

@@ -47,6 +47,7 @@
 //     Delete/Backspace fast path。
 
 import { isMacPlatform } from "./platform";
+import { isManualCtrlCEvent } from "./terminalKeys";
 
 /** IME composition 状态。所有 state 都带 lastData 用于 compositionend fallback。 */
 export type ImState =
@@ -100,6 +101,7 @@ export type ImEvent =
   | {
       type: "keydown";
       key: string;
+      code?: string;
       isComposing: boolean;
       modifiers: { ctrl: boolean; meta: boolean; alt: boolean };
     }
@@ -294,10 +296,23 @@ function onKeyDown(
   // isComposing 这种单次事件标志。keyCode=229 兜底保留在 Terminal.tsx
   // 作为最后一道防线,但不在状态机里触发 swallow。
   if (state.kind === "composing") {
-    // 任何 keydown(包括被守卫吞的)都算用户活跃信号,后续 compositionstart
-    // 不该被当成 IME auto-fire 吞掉。这里用 "composing 状态里有过 keydown"
-    // 启发 — 我们没有 hasUserActivity 字段在 composing state 上,但下游
-    // stuck detection / Round 2 流程可以靠 stuck counter 累加来识别。
+    // 手动 Ctrl+C(含中文 IME 的 key="Process"/"\x03" + code="KeyC")必须
+    // 允许立即逃离 composing 状态并透传给 encodeKey,避免终端输入隔离后
+    // 被中文 IME 吞掉无法解除。
+    if (
+      isManualCtrlCEvent({
+        key: event.key,
+        code: event.code,
+        ctrlKey: event.modifiers.ctrl,
+        altKey: event.modifiers.alt,
+        metaKey: event.modifiers.meta,
+      })
+    ) {
+      return {
+        action: "passthrough",
+        nextState: { kind: "idle", lastData: "", hasUserActivity: false },
+      };
+    }
     return { action: "swallow", nextState: state };
   }
 

@@ -41,6 +41,24 @@ export interface KeyboardEventLike {
 }
 
 /**
+ * 识别独立手动 Ctrl+C(无 Alt / Meta),包含中文 IME 下 key 退化为
+ * "Process" / "Dead" / "Unidentified" / "\x03" 或非 ASCII 字符的场景。
+ * 若 key 本身是另一 ASCII 字母(如 Dvorak 布局物理 KeyC 对应 j),返回 false,
+ * 避免破坏非 QWERTY 键位映射。
+ */
+export function isManualCtrlCEvent(e: {
+  key: string;
+  code?: string;
+  ctrlKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+}): boolean {
+  if (!e.ctrlKey || e.altKey || e.metaKey) return false;
+  if (e.key === "c" || e.key === "C" || e.key === "\x03") return true;
+  return e.code === "KeyC" && !/^[a-zA-Z]$/.test(e.key);
+}
+
+/**
  * 把一个键盘事件翻译成 PTY 字节序列 / 默认行为指示。
  *
  * 优先级(从上到下):
@@ -76,6 +94,10 @@ export function encodeKey(e: KeyboardEventLike): KeyEncodingResult {
 
   // 1. Cmd (Meta) 组合键 — 浏览器处理(Cmd+C / Cmd+V / Cmd+W / Cmd+Tab)
   if (e.metaKey) return { kind: "passthrough" };
+
+  // 1b. 手动 Ctrl+C(含中文 IME 下 key="Process"/"\x03" + code="KeyC")必须
+  // 优先透传为 \x03,确保被隔离终端可随时通过手动 Ctrl+C 解除隔离。
+  if (isManualCtrlCEvent(e)) return { kind: "send", data: "\x03" };
 
   // 2. 死键 — 等下一次 keypress
   if (e.key === "Dead" || e.key === "Process") {

@@ -57,7 +57,7 @@ import {
   removeLivePaneId,
   trackPaneDetach,
 } from "../lib/ptyHostState";
-import { encodeKey } from "../lib/terminalKeys";
+import { encodeKey, isManualCtrlCEvent } from "../lib/terminalKeys";
 import {
   windowsClipboardCombo,
   isWindowsHost,
@@ -675,6 +675,7 @@ export const Terminal = memo(function Terminal({
     scroll?: boolean;
     intent?: TerminalInputIntent;
     source?: "direct_ui" | "xterm_reply" | "unknown";
+    onError?: () => void;
   }) => {
     if (!data) return;
     const sid = pane?.sessionId;
@@ -719,6 +720,7 @@ export const Terminal = memo(function Terminal({
     void delivery
       .then(() => noteWriteToShellSettled(pane.id, data.length, source, diagSeq))
       .catch((e) => {
+        opts?.onError?.();
         noteWriteToShellFailure(pane.id, data.length, e);
         if (!isWriteDomainBusy(e)) return;
         const retry = writeDomainBusyRecovery(e) === "retry";
@@ -2915,13 +2917,21 @@ export const Terminal = memo(function Terminal({
     // 双写);macOS 返回真实 KeyRepeatManager,下方整条事件链逐字节不变。
     const keyRepeat = createKeyRepeatManager({
       write: (key) => {
-        // 守卫与 handleKeyDown 一致:modal 打开 / IME 活跃 / 焦点离开
-        // overlay 时不写(焦点守卫是双保险,正常由 keyup/blur 先停)。
-        if (isModalOpen()) return;
-        if (imStateRef.current.kind !== "idle") return;
-        if (document.activeElement !== overlay) return;
+        // 守卫命中必须直接 stopAll(不能仅 return),否则 timer 留存会在
+        // 恢复焦点 / 关弹窗 / 切回 tab 后继续狂吐字符。
+        if (
+          isModalOpen() ||
+          imStateRef.current.kind !== "idle" ||
+          document.activeElement !== overlay ||
+          document.hidden ||
+          (typeof document.hasFocus === "function" && !document.hasFocus()) ||
+          overlay.closest("[hidden]") !== null
+        ) {
+          keyRepeat.stopAll();
+          return;
+        }
         DBG("repeat tick write");
-        writeToPty(key);
+        writeToPty(key, { onError: () => keyRepeat.stopAll() });
       },
     });
 
@@ -2931,7 +2941,10 @@ export const Terminal = memo(function Terminal({
       // overlay 上,但按键(如 Esc 关弹窗)属于 modal,modal 挂在 window
       // bubble 阶段的 keydown 必须能收到(review round-2:守卫放在两个
       // 监听的公共路径上,window 层守卫盖不住 overlay 直连路径)。
-      if (isModalOpen()) return;
+      if (isModalOpen()) {
+        keyRepeat.stopAll();
+        return;
+      }
       // 防双发:window-level capture listener(下面挂的那个)已经处理过
       // 这个事件就跳过 — 否则 WKWebView 真机上 Enter/Delete 会发 2 遍。
       if ((e as unknown as { __yhHandled?: boolean }).__yhHandled) return;
@@ -2940,12 +2953,14 @@ export const Terminal = memo(function Terminal({
       // 事件。keydown 异步 readText 会让后按的 Enter 先到，失焦后仍写旧 pane。
       const clipAction = windowsClipboardCombo(e, hasXtermSelection(termRef.current));
       if (clipAction === "paste") {
+        keyRepeat.stopAll();
         e.stopPropagation(); // 不交给 xterm 再编码，也不取消浏览器默认粘贴
         return;
       }
       if (clipAction === "copy") {
         // 有选区时绝不能把复制键编码为人工 Ctrl+C。缺少写剪贴板 API
         // 时保留浏览器默认 copy，让下方 handleCopy 提供选区文本。
+        keyRepeat.stopAll();
         e.stopPropagation();
         if (typeof navigator.clipboard?.writeText !== "function") return;
         e.preventDefault();
@@ -2958,20 +2973,28 @@ export const Terminal = memo(function Terminal({
         return;
       }
 
-      // ─── 合成 repeat:held 键的后续 keydown ───
-      // WKWebView 偶尔仍转发真 repeat 帧(焦点 / macOS 版本差异):suppress
-      // 浏览器默认文本插入(preventDefault keydown → 不 fire beforeinput),
-      // 让合成器保持唯一写者,避免双发(caf94ef 同款策略)。
-      // modifier(ctrl/meta/alt)介入说明用户在按组合键(如按住 j 再按
-      // Cmd):停掉合成,事件正常放行(caf94ef revert 的 modifier edge case)。
+      // ─── 合成 repeat:held 键的后续 keydown 与跨键止损 ───
+      // 仅对当前 held 键且无 modifier/IME 干扰的原生 repeat=true 帧做抑制;
+      // 其他任何按键(Meta/Ctrl/Alt/Shift/Backspace/Enter/Esc/丢失 keyup 后
+      // 的同键新按 repeat=false)一律立即 stopAll,防止 macOS AppKit 丢 keyup
+      // 导致单字符 30Hz 无限连发。
       if (keyRepeat.isHeld(e.key, e.code)) {
-        if (e.ctrlKey || e.metaKey || e.altKey) {
-          keyRepeat.stop(e.key, e.code);
-        } else {
+        if (
+          e.repeat &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.isComposing &&
+          imStateRef.current.kind === "idle" &&
+          e.keyCode !== 229
+        ) {
           e.preventDefault();
           e.stopPropagation();
           return;
         }
+        keyRepeat.stopAll();
+      } else {
+        keyRepeat.stopAll();
       }
 
       // App.tsx 的全局热键 dispatcher 与 reloadBlocker 都在 window
@@ -3027,6 +3050,7 @@ export const Terminal = memo(function Terminal({
       const evt: ImEvent = {
         type: "keydown",
         key: e.key,
+        code: e.code,
         isComposing: e.isComposing,
         modifiers: { ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey },
       };
@@ -3141,9 +3165,9 @@ export const Terminal = memo(function Terminal({
       // W3C UI Events spec:"If an Input Method Editor is processing key
       // input and the event is keydown, return 229"。所有浏览器都遵守,
       // 覆盖 Doubao / Sogou 英文模式 fire 229 的场景(xterm.js #5887)。
-      // 这是 state machine 之外的最后一道防线,即便状态机因 bug 卡
-      // 在 idle 但 IME 实际还在 processing,229 守卫仍能吞掉。
-      if (e.keyCode === 229) {
+      // 仅对独立手动 Ctrl+C 放行,确保写域隔离态下可始终手动 Ctrl+C 解除。
+      const manualCtrlC = isManualCtrlCEvent(e);
+      if (e.keyCode === 229 && !manualCtrlC) {
         return;
       }
 
@@ -3168,22 +3192,17 @@ export const Terminal = memo(function Terminal({
         // keydown encodeKey 路径不走 dedupe — 用户长按 Backspace / Delete
         // 是多个独立物理按键,每个都该写 PTY。dedupe 只为 emoji picker
         // beforeinput 同步连发设计,见 writeAndDispatch 注释。
-        const manualCancel = result.data === "\x03" && e.ctrlKey && !e.altKey && !e.metaKey
-          && e.key.toLowerCase() === "c";
+        const manualCancel = result.data === "\x03" && manualCtrlC;
         writeToPty(result.data, { intent: manualCancel ? "manual_cancel" : undefined });
       }
       // "passthrough" → 让浏览器 / beforeinput 自己处理
       //
       // 首个 printable keydown → 启动合成 repeat 兜底(WKWebView 不转发
-      // OS repeat 帧,见 keyRepeat.ts 头注释)。只在 idle 状态启动:IME
-      // composing / justCommitted 期间不合成(caf94ef revert 的 IME
-      // edge case 防御)。首字符本身由 beforeinput 自然路径写入,合成器
-      // 500ms 后才开始补写,短按不受影响。
-      // 标识用 e.code(物理键码):e.key 随 Shift 状态变化("A"↔"a"),
-      // 先松 Shift 再松字母键时 keyup 的 e.key 变了会 stop 不上 → runaway
-      // (2026-08-13 用户报告:输入 CHANGE 到 A 后无限自动写 A)。
+      // OS repeat 帧,见 keyRepeat.ts 头注释)。只在 idle 状态且非重复帧
+      // (!e.repeat) 启动,防止 stopAll 后迟到的 repeat=true 帧重武装合成器。
       if (
         result.kind === "passthrough" &&
+        !e.repeat &&
         e.key.length === 1 &&
         !e.ctrlKey &&
         !e.metaKey &&
@@ -3201,7 +3220,13 @@ export const Terminal = memo(function Terminal({
       // 不经过 keydown 路径,守卫必须盖到这里(review round-3)。早退不
       // 推进 state,与 keydown 守卫一致;composition 链路仍由
       // compositionstart/end handler 推进,不会把状态机卡在 composing。
-      if (isModalOpen()) return;
+      if (isModalOpen()) {
+        keyRepeat.stopAll();
+        return;
+      }
+      if (e.isComposing || e.inputType !== "insertText") {
+        keyRepeat.stopAll();
+      }
       const evt: ImEvent = {
         type: "beforeinput",
         inputType: e.inputType,
@@ -3432,6 +3457,7 @@ export const Terminal = memo(function Terminal({
     };
 
     const handleCompositionUpdate = (e: CompositionEvent) => {
+      keyRepeat.stopAll();
       const decision = decide(imStateRef.current, {
         type: "compositionupdate",
         data: e.data,
@@ -3443,6 +3469,7 @@ export const Terminal = memo(function Terminal({
     };
 
     const handleCompositionEnd = (e: CompositionEvent) => {
+      keyRepeat.stopAll();
       const decision = decide(imStateRef.current, {
         type: "compositionend",
         data: e.data,
@@ -3482,18 +3509,29 @@ export const Terminal = memo(function Terminal({
     overlay.addEventListener("compositionend", handleCompositionEnd);
 
     // ─── 合成 repeat 的停止信号 ───
-    // keyup:停对应键。overlay + window capture 双挂:焦点被
-    // xterm-helper-textarea 抢走时 keyup 不到 overlay,window capture
-    // 兜底(stop 幂等,双发无害)。
+    // keyup:停对应键;macOS 下 Meta 键按住时释放字母键不会派发字母 keyup,
+    // 放开 Meta 时也必须全清兜底。overlay + window capture 双挂防止焦点
+    // 被 xterm-helper-textarea 抢走时漏收 keyup。
     const handleKeyUp = (e: KeyboardEvent) => {
-      keyRepeat.stop(e.key, e.code);
+      if (e.key === "Meta") {
+        keyRepeat.stopAll();
+      } else {
+        keyRepeat.stop(e.key, e.code);
+      }
     };
     overlay.addEventListener("keyup", handleKeyUp, { capture: true });
     window.addEventListener("keyup", handleKeyUp, { capture: true });
-    // 切窗(Cmd+Tab)时 keyup 可能完全不发 → window blur 全清
-    // (caf94ef 教训:没有 blur 监听会在后台持续写 PTY)
-    const handleWindowBlur = () => keyRepeat.stopAll();
-    window.addEventListener("blur", handleWindowBlur);
+    // 切窗 / 切标签 / 原生面板 / 鼠标点击 / 右键菜单 / 粘贴均立即停合成
+    const handleStopRepeat = () => keyRepeat.stopAll();
+    const handleVisibilityChange = () => {
+      if (document.hidden) keyRepeat.stopAll();
+    };
+    window.addEventListener("blur", handleStopRepeat);
+    window.addEventListener("pagehide", handleStopRepeat);
+    window.addEventListener("mousedown", handleStopRepeat, { capture: true });
+    window.addEventListener("contextmenu", handleStopRepeat, { capture: true });
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("paste", handleStopRepeat, { capture: true });
 
     // ─── IME 状态机兜底:overlay 失焦时强制重置(事件驱动,非 timer) ───
     // 极端场景:composition 已 start 但用户切走焦点 / 关窗 / 杀进程
@@ -3549,7 +3587,10 @@ export const Terminal = memo(function Terminal({
       // 这里直接放行,避免 \x1b 先被写进 PTY(review low)。handleKeyDown
       // 本体也有同一守卫(overlay 直连路径不经过这里);window 层保留是
       // 为了在 modal 打开时不做 xterm 焦点抢回、不设 __yhHandled。
-      if (isModalOpen()) return;
+      if (isModalOpen()) {
+        keyRepeat.stopAll();
+        return;
+      }
       const ae = document.activeElement;
       // body / 其他组件:不拦
       if (ae === overlay) {
@@ -3582,7 +3623,12 @@ export const Terminal = memo(function Terminal({
       overlay.removeEventListener("compositionend", handleCompositionEnd);
       overlay.removeEventListener("keyup", handleKeyUp, { capture: true });
       window.removeEventListener("keyup", handleKeyUp, { capture: true });
-      window.removeEventListener("blur", handleWindowBlur);
+      window.removeEventListener("blur", handleStopRepeat);
+      window.removeEventListener("pagehide", handleStopRepeat);
+      window.removeEventListener("mousedown", handleStopRepeat, { capture: true });
+      window.removeEventListener("contextmenu", handleStopRepeat, { capture: true });
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("paste", handleStopRepeat, { capture: true });
       keyRepeat.stopAll();
       overlay.removeEventListener("blur", handleOverlayBlur);
       window.removeEventListener("keydown", handleWindowKeyDown, { capture: true });
