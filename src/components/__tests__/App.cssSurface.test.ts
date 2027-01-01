@@ -104,4 +104,24 @@ describe("消息图片占位与缩略图同尺寸(滚动卸载零抖动)", () =>
     }
     expect(img).toMatch(/object-fit:\s*cover\s*;/);
   });
+
+  it("非交互页面标题 [data-surface-heading] 编程式聚焦时不绘制原生焦点外框", () => {
+    const headingFocus = APP_CSS_RULES.match(
+      /\[data-surface-heading\]:focus\s*\{[^}]*\}/,
+    );
+    expect(headingFocus).not.toBeNull();
+    expect(headingFocus![0]).toMatch(/outline:\s*none\s*;/);
+  });
+
+  it("TabOverview 筛选输入框宽度足以完整容纳英文占位符", () => {
+    const overviewCss = readFileSync(
+      resolve(__dirname, "../TabOverviewStatus.css"),
+      "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//g, "");
+    const inputRule = overviewCss.match(/\.overview-filters\s+input\s*\{[^}]*\}/);
+    expect(inputRule).not.toBeNull();
+    const widthMatch = inputRule![0].match(/width:\s*min\((\d+)px,/);
+    expect(widthMatch).not.toBeNull();
+    expect(Number(widthMatch![1])).toBeGreaterThanOrEqual(220);
+  });
 });

@@ -189,8 +189,10 @@ export const SettingsOutputProtection = forwardRef<SettingsOutputProtectionHandl
           <option value="balanced">{t("scrubber.balanced")}</option>
           <option value="aggressive">{t("scrubber.aggressive")}</option>
         </select>
-        <button className="primary-btn" data-testid="settings-save" disabled={toolLevel === scrubLevel}
-          onClick={() => void saveToolLevel()}>{t("save")}</button>
+        <div className="settings-inline-actions">
+          <button type="button" className="primary-btn" data-testid="settings-save" disabled={toolLevel === scrubLevel}
+            onClick={() => void saveToolLevel()}>{t("save")}</button>
+        </div>
       </div>
       <h3>{t("gateway.title")}</h3>
       <button className="ghost-btn" onClick={() => void navigation?.navigate(

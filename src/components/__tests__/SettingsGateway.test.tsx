@@ -263,6 +263,9 @@ describe("SettingsGateway — 状态展示", () => {
     const select = screen.getByTestId(
       "settings-gateway-scrub-level",
     ) as HTMLSelectElement;
+    const saveBtn = screen.getByTestId("settings-save");
+    expect(saveBtn).toHaveAttribute("type", "button");
+    expect(saveBtn.closest(".settings-inline-actions")).not.toBeNull();
     expect(select.tagName).toBe("SELECT");
     expect(select.value).toBe("balanced");
     // 切换档位 → 直调 gateway_set_scrub_level 并以刷新后的 status 回显。
