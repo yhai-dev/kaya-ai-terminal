@@ -603,7 +603,8 @@ test("adaptation probe — toasts render within viewport bounds (round-97 lock)"
   // toast). If it's null, the test is failing as it should —
   // NOT silently passing the `if (container)` guard.
   expect(result.container).not.toBeNull();
-  expect(result.container!.y).toBe(16);
+  // Positioned below the 48px .app-topbar so toasts never occlude topbar buttons.
+  expect(result.container!.y).toBe(56);
   // Toast itself was actually rendered, and it sits inside the
   // viewport (container is `position: fixed; right: 16px; max-width:
   // 400px` so the toast's right edge must be ≤ viewport-width).
