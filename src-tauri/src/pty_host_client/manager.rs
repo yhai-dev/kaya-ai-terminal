@@ -374,6 +374,67 @@ impl PtyHostManager {
     pub(crate) fn conn_for_host(&self, host_id: &HostId) -> Option<Conn> {
         self.with_pruned(|g| g.host(host_id))
     }
+
+    /// 单宿主断连自愈：仅在目标 `host_id` 仍在 `registry.json` 且进程存活时重连。
+    /// 在 `connect_lock` 内复检 `conn_for_host`，已恢复则返回 `Some((existing, false))` 避免重复拨号；
+    /// 仅实际完成重连的调用方返回 `Some((conn, true))`；宿主确已退出则返回 `None` 维持 Degraded 语义。
+    pub(crate) fn reconnect_live_host(&self, host_id: &HostId) -> Option<(Conn, bool)> {
+        let _serial = self.connect_lock.lock();
+        if let Some(existing) = self.conn_for_host(host_id) {
+            return Some((existing, false));
+        }
+        let p = &self.paths;
+        let h = {
+            let _lk = ClientRegLock::acquire(&p.control_dir).ok()?;
+            load_live_manifest_strict(&p.control_dir)
+                .ok()?
+                .hosts
+                .into_iter()
+                .find(|h| &h.host_id == host_id)?
+        };
+        let sock = socket_path_for(&p.runtime_dir, &h.host_id).ok()?;
+        let tok = token_file_path(&p.control_dir, &h.host_id);
+        if Path::new(&h.socket_path) != sock || Path::new(&h.token_file) != tok {
+            return None;
+        }
+        let want_primary = h.role == HostRole::Primary
+            && self
+                .artifact
+                .as_ref()
+                .is_some_and(|a| h.binary_sha256.eq_ignore_ascii_case(&a.sha256));
+        let exp_sha = want_primary
+            .then(|| self.artifact.as_ref().map(|a| a.sha256.as_str()))
+            .flatten();
+        // 拨号期间保持 `connecting=true`，避免事件线程提前投递的 `SessionExited` 被 `prune_dead` 误驱逐。
+        self.with_pruned(|g| g.connecting = true);
+        let _cg = ConnectingGuard(&self.inner);
+        let conn = self
+            .dial(&h.host_id, (h.pid, Some(h.started_at), exp_sha))
+            .ok()?;
+        if !conn.is_alive() {
+            return None;
+        }
+        let _dead = {
+            let mut g = self.inner.lock();
+            let mut dead = g.prune_dead();
+            if want_primary && g.primary.is_none() {
+                g.primary = Some(Arc::clone(&conn));
+                g.last_error = None;
+            } else if !g.draining.iter().any(|c| c.host_id == conn.host_id) {
+                g.draining.push(Arc::clone(&conn));
+            } else {
+                dead.push(Arc::clone(&conn));
+            }
+            for s in conn.initial_sessions.iter().filter(|s| s.alive) {
+                let key = (conn.host_id.clone(), s.host_session_id.clone());
+                if g.host(&key.0).is_some() && !g.exited.contains(&key) {
+                    g.panes.entry(s.pane_id.clone()).or_insert(key);
+                }
+            }
+            dead
+        };
+        Some((conn, true))
+    }
     pub(crate) fn conn_for_pane(&self, pane_id: &PaneId) -> Option<(Conn, HostSessionId)> {
         self.with_pruned(|g| {
             let (hid, hs) = g.panes.get(pane_id)?.clone();

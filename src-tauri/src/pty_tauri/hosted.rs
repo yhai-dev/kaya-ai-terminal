@@ -231,6 +231,10 @@ pub(crate) mod unix_rt {
         teardown_done: AtomicBool,
         #[cfg(test)]
         pub overflow_detach_done: std::sync::atomic::AtomicUsize,
+        #[cfg(test)]
+        pub reconnect_dial_count: std::sync::atomic::AtomicUsize,
+        #[cfg(test)]
+        pub reconnect_attach_ui_count: std::sync::atomic::AtomicUsize,
     }
 
     pub(crate) fn retire_credit_token(
@@ -336,6 +340,302 @@ pub(crate) mod unix_rt {
         }
     }
 
+    fn reattach_active_ui_panes_for_host(
+        core: &Arc<HostedRuntimeCore>,
+        conn: &Arc<crate::pty_host_client::conn::HostConn>,
+        hid: &HostId,
+    ) {
+        use super::super::hosted_reattach::{
+            detach_if_alive, drain_pre_ui_into_ui, push_initial_snapshot_chunks, replay_history,
+            reset_pre_ui, sync_history,
+        };
+        use kaya_pty_protocol::HostErrorCode as ErrCode;
+        use portable_pty::MasterPty as _;
+
+        let targets: Vec<_> = {
+            let g = core.inner.lock();
+            if g.is_stopping() {
+                return;
+            }
+            g.panes
+                .values()
+                .filter(|p| {
+                    &p.host_id == hid && p.alive.load(SeqCst) && p.ui.is_some() && !p.attaching_ui
+                })
+                .map(|p| {
+                    (
+                        p.pane_id.clone(),
+                        p.host_session_id.clone(),
+                        Arc::clone(&p.ui_rpc_lock),
+                    )
+                })
+                .collect()
+        };
+        for (pid, hs, lock) in targets {
+            let _rpc_guard = lock.lock();
+            let prep = {
+                let mut g = core.inner.lock();
+                (!g.is_stopping() && conn.is_alive())
+                    .then(|| g.panes.get_mut(&pid))
+                    .flatten()
+                    .filter(|p| {
+                        &p.host_id == hid
+                            && p.host_session_id == hs
+                            && Arc::ptr_eq(&p.ui_rpc_lock, &lock)
+                            && p.alive.load(SeqCst)
+                            && p.ui.is_some()
+                            && !p.attaching_ui
+                    })
+                    .map(|p| {
+                        let sz = p.master.get_size().map_or((80, 24), |s| (s.cols, s.rows));
+                        let _ = reset_pre_ui(p, true);
+                        (
+                            sz,
+                            p.ui_gen,
+                            Arc::clone(&p.history_entry),
+                            Arc::clone(&p.history_seq),
+                            Arc::clone(&p.agy_display),
+                        )
+                    })
+            };
+            let Some(((cols, rows), gen, hist, hist_seq, agy)) = prep else {
+                continue;
+            };
+            #[cfg(test)]
+            core.reconnect_attach_ui_count.fetch_add(1, SeqCst);
+            let req = ControlRequest::AttachUi {
+                host_session_id: hs.clone(),
+                cols,
+                rows,
+            };
+            match conn.rpc(&req, DEFAULT_RPC_TIMEOUT) {
+                Ok((
+                    ControlResponse::AttachUiAck {
+                        snapshot_seq: sseq,
+                        vt_state_snapshot: vt,
+                        agy_status,
+                        ..
+                    },
+                    _,
+                )) => {
+                    let mut hseq = hist_seq.lock();
+                    let prev_hseq = *hseq;
+                    let was_alt = sseq > prev_hseq
+                        && hist
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .in_alt_screen();
+                    let (pre, ovf, ovf_det) = {
+                        let mut g = core.inner.lock();
+                        let res = g
+                            .panes
+                            .get_mut(&pid)
+                            .filter(|p| {
+                                &p.host_id == hid
+                                    && p.host_session_id == hs
+                                    && p.ui_gen == gen
+                                    && p.attaching_ui
+                            })
+                            .map(|p| {
+                                let (ovf, pre) = (p.pre_ui_overflowed, reset_pre_ui(p, false));
+                                let mut ok = !ovf;
+                                if let Some(ref ui) = p.ui.as_ref().filter(|_| ok) {
+                                    if sseq > prev_hseq {
+                                        if was_alt && !vt.starts_with(b"\x1b[?1049h") {
+                                            ok = push_initial_snapshot_chunks(ui, b"\x1b[?1049l");
+                                        }
+                                        if ok && !vt.is_empty() {
+                                            ok = push_initial_snapshot_chunks(ui, &vt);
+                                        }
+                                    }
+                                    ok = ok && drain_pre_ui_into_ui(&pre, sseq, ui);
+                                }
+                                let det = (!ok)
+                                    .then(|| {
+                                        p.ui_emit_fn = None;
+                                        p.ui.take().map(|u| (u, p.ui_credit_active.take()))
+                                    })
+                                    .flatten();
+                                (pre, ovf, det)
+                            })
+                            .unwrap_or_else(|| {
+                                g.exited_pre_ui.remove(&(hid.clone(), hs.clone()));
+                                (VecDeque::new(), false, None)
+                            });
+                        if let Some((ref u, _)) = res.2 {
+                            g.gui_to_pane.remove(&u.gui_session_id);
+                        }
+                        res
+                    };
+                    if let Some(st) = agy_status.as_ref() {
+                        agy.lock().record_hosted_status(st);
+                    }
+                    if sseq > prev_hseq {
+                        sync_history(&hist, (cols, rows), &vt);
+                    }
+                    *hseq = (*hseq).max(sseq);
+                    if ovf {
+                        if let Some(max_s) = pre.iter().map(|(s, _)| *s).max() {
+                            *hseq = (*hseq).max(max_s);
+                        }
+                    } else if !pre.is_empty() {
+                        replay_history(&hist, &mut hseq, &pre);
+                    }
+                    drop(hseq);
+                    if let Some((ui, tok)) = ovf_det {
+                        ui.detach();
+                        retire_credit_token(core, tok, hid, &hs);
+                        detach_if_alive(conn, hs);
+                    }
+                }
+                Ok((
+                    ControlResponse::Error {
+                        code: ErrCode::NotFound | ErrCode::SessionClosed,
+                        ..
+                    },
+                    _,
+                )) => {
+                    if let Some(p) =
+                        core.inner.lock().panes.get_mut(&pid).filter(|p| {
+                            &p.host_id == hid && p.host_session_id == hs && p.ui_gen == gen
+                        })
+                    {
+                        let _ = reset_pre_ui(p, false);
+                    }
+                    core.manager.unregister_pane_if_match(&pid, hid, &hs);
+                    super::super::hosted_events::on_session_exited(core, hid.clone(), hs, pid);
+                }
+                _ => {
+                    let mut g = core.inner.lock();
+                    if let Some(p) = g.panes.get_mut(&pid).filter(|p| {
+                        &p.host_id == hid
+                            && p.host_session_id == hs
+                            && p.ui_gen == gen
+                            && p.attaching_ui
+                    }) {
+                        let _ = reset_pre_ui(p, false);
+                    } else {
+                        g.exited_pre_ui.remove(&(hid.clone(), hs.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    fn reconnect_live_host_and_reattach_ui(
+        core: &Arc<HostedRuntimeCore>,
+        hid: &HostId,
+    ) -> Option<Arc<crate::pty_host_client::conn::HostConn>> {
+        let blocked = || {
+            let g = core.inner.lock();
+            g.is_stopping() || g.cleared_hosts.contains(hid)
+        };
+        if blocked() {
+            return None;
+        }
+        // 严格遵守 `ui_rpc_lock -> connect_gate` 锁序：先在 connect_gate 内双检/重连并完成
+        // 发现过滤与失联退出快照，释放 connect_gate 后再收割孤儿、派发 EOF 并按窗格补发 AttachUi。
+        let (conn, newly_connected, missing_panes) = {
+            let _cg = core.connect_gate.lock();
+            if blocked() {
+                return None;
+            }
+            let (conn, newly) = match core.manager.conn_for_host(hid) {
+                Some(existing) => (existing, false),
+                None => core.manager.reconnect_live_host(hid)?,
+            };
+            let mut missing = Vec::new();
+            if newly {
+                let alive_ids: HashSet<_> = conn
+                    .initial_sessions
+                    .iter()
+                    .filter(|s| s.alive)
+                    .map(|s| &s.host_session_id)
+                    .collect();
+                let disc: Vec<_> = conn
+                    .initial_sessions
+                    .iter()
+                    .filter(|s| s.alive)
+                    .map(|s| (hid.clone(), s.clone()))
+                    .collect();
+                let keep = super::super::hosted_reconcile::filter_blocked_discoveries(core, disc);
+                let unattached: Vec<_> = {
+                    let g = core.inner.lock();
+                    missing = g
+                        .panes
+                        .values()
+                        .filter(|p| &p.host_id == hid && !alive_ids.contains(&p.host_session_id))
+                        .map(|p| (p.pane_id.clone(), p.host_session_id.clone()))
+                        .collect();
+                    keep.into_iter()
+                        .filter(|(h, s)| {
+                            !g.session_to_pane
+                                .contains_key(&(h.clone(), s.host_session_id.clone()))
+                        })
+                        .collect()
+                };
+                if !unattached.is_empty() {
+                    core.manager.restore_pending(unattached);
+                }
+            }
+            (conn, newly, missing)
+        };
+        if newly_connected {
+            #[cfg(test)]
+            core.reconnect_dial_count.fetch_add(1, SeqCst);
+            for (pid, hs) in missing_panes {
+                core.manager.unregister_pane_if_match(&pid, hid, &hs);
+                super::super::hosted_events::on_session_exited(core, hid.clone(), hs, pid);
+            }
+            super::super::hosted_reconcile::reconcile_pending_orphans(core);
+            reattach_active_ui_panes_for_host(core, &conn, hid);
+        }
+        Some(conn)
+    }
+
+    fn dispatch_write_rpc(
+        conn: &crate::pty_host_client::conn::HostConn,
+        host_session_id: &HostSessionId,
+        req_seq: &AtomicU64,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let req = ControlRequest::WriteInput {
+            host_session_id: host_session_id.clone(),
+            request_id: req_seq.fetch_add(1, SeqCst),
+            data: bytes.to_vec(),
+        };
+        match conn.rpc(&req, DEFAULT_RPC_TIMEOUT) {
+            Ok((ControlResponse::Ok, None)) => Ok(()),
+            Ok((ControlResponse::Error { code, .. }, _)) => {
+                Err(format!("pty_host_write_error:{code:?}"))
+            }
+            Err(code) => Err(format!("pty_host_write_rpc:{code:?}")),
+            Ok(_) => Err("pty_host_write_invalid_resp".into()),
+        }
+    }
+
+    pub(crate) fn make_hosted_writer_for_core(
+        core: &Arc<HostedRuntimeCore>,
+        host_id: HostId,
+        host_session_id: HostSessionId,
+        alive: Arc<AtomicBool>,
+    ) -> SharedWriter {
+        let (weak, req_seq) = (Arc::downgrade(core), AtomicU64::new(1));
+        let dispatch: WriteDispatchFn = Arc::new(move |bytes: &[u8]| {
+            if bytes.len() > HOST_WRITE_CHUNK_BYTES {
+                return Err("pty_host_write_chunk_too_large".into());
+            }
+            let core = weak.upgrade().ok_or("pty_host_manager_dropped")?;
+            let conn = core
+                .manager
+                .conn_for_host(&host_id)
+                .or_else(|| reconnect_live_host_and_reattach_ui(&core, &host_id))
+                .ok_or("pty_host_disconnected")?;
+            dispatch_write_rpc(&conn, &host_session_id, &req_seq, bytes)
+        });
+        Arc::new(Mutex::new(Box::new(HostPtyWriter::new(alive, dispatch))))
+    }
+
     pub(crate) fn make_hosted_writer(
         manager: &Arc<PtyHostManager>,
         host_id: HostId,
@@ -349,19 +649,7 @@ pub(crate) mod unix_rt {
             }
             let mgr = weak.upgrade().ok_or("pty_host_manager_dropped")?;
             let conn = mgr.conn_for_host(&host_id).ok_or("pty_host_disconnected")?;
-            let req = ControlRequest::WriteInput {
-                host_session_id: host_session_id.clone(),
-                request_id: req_seq.fetch_add(1, SeqCst),
-                data: bytes.to_vec(),
-            };
-            match conn.rpc(&req, DEFAULT_RPC_TIMEOUT) {
-                Ok((ControlResponse::Ok, None)) => Ok(()),
-                Ok((ControlResponse::Error { code, .. }, _)) => {
-                    Err(format!("pty_host_write_error:{code:?}"))
-                }
-                Err(code) => Err(format!("pty_host_write_rpc:{code:?}")),
-                Ok(_) => Err("pty_host_write_invalid_resp".into()),
-            }
+            dispatch_write_rpc(&conn, &host_session_id, &req_seq, bytes)
         });
         Arc::new(Mutex::new(Box::new(HostPtyWriter::new(alive, dispatch))))
     }
@@ -409,6 +697,10 @@ pub(crate) mod unix_rt {
                     teardown_done: AtomicBool::new(false),
                     #[cfg(test)]
                     overflow_detach_done: std::sync::atomic::AtomicUsize::new(0),
+                    #[cfg(test)]
+                    reconnect_dial_count: std::sync::atomic::AtomicUsize::new(0),
+                    #[cfg(test)]
+                    reconnect_attach_ui_count: std::sync::atomic::AtomicUsize::new(0),
                 }
             });
             Self { core: Some(core) }
