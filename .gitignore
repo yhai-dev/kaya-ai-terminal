@@ -60,3 +60,8 @@ chrome-devtools-*.json
 # Third-party agent doc snapshots are fetched locally on demand, never committed
 docs/agents/*/*.md
 !docs/agents/*/INDEX.md
+
+.claude/worktrees/
+.gemini/worktrees/
+.wt-meta/
+.wt-target/
