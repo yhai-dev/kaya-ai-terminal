@@ -1,6 +1,7 @@
 .toast-container {
   position: fixed;
-  top: 16px;
+  /* 置于 48px .app-topbar 下方，避免错误提示遮挡顶栏布局/设置按钮 */
+  top: 56px;
   right: 16px;
   /* 高于 ConfirmDialog 遮罩(10000):确认弹窗打开时 toast 不被压在模糊层后 */
   z-index: 10001;

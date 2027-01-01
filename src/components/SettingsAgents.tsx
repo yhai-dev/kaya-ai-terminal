@@ -2306,9 +2306,16 @@ export function SettingsAgents({
       <div className="settings-agents" data-testid="settings-agents">
         {missingTarget && <p className="hint" role="status">{t("navigation.targetUnavailable")}</p>}
         <div className="form-row">
-          <button onClick={() => void refresh()} data-testid="agents-refresh">
-            {t("agents.refresh")}
-          </button>
+          <div className="settings-inline-actions">
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => void refresh()}
+              data-testid="agents-refresh"
+            >
+              {t("agents.refresh")}
+            </button>
+          </div>
         </div>
         <p className="hint">{t("agents.hint")}</p>
         {/* 首开且无缓存时的加载提示(2026-08-21:此前 agents=null 直接空白) */}

@@ -3668,13 +3668,17 @@ describe("SettingsAgents", () => {
     expect(queryByTestId("agents-loading")).toBeNull();
   });
 
-  it("refresh button re-invokes agents_list", async () => {
+  it("refresh button re-invokes agents_list and uses ghost-btn inline styling", async () => {
     const { getByTestId } = render(
       <SettingsAgents onGoModels={() => {}} onCloseModal={() => {}} />,
     );
     await waitFor(() => expect(getByTestId("agent-card-claude-code")).toBeTruthy());
+    const refreshBtn = getByTestId("agents-refresh");
+    expect(refreshBtn).toHaveAttribute("type", "button");
+    expect(refreshBtn).toHaveClass("ghost-btn");
+    expect(refreshBtn.closest(".settings-inline-actions")).not.toBeNull();
     const before = invokeMock.mock.calls.filter(([cmd]) => cmd === "agents_list").length;
-    fireEvent.click(getByTestId("agents-refresh"));
+    fireEvent.click(refreshBtn);
     await waitFor(() =>
       expect(
         invokeMock.mock.calls.filter(([cmd]) => cmd === "agents_list").length,
