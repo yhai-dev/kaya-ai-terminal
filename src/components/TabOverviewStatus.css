@@ -3,7 +3,8 @@
 .overview-filters > div { margin-right: auto; overflow-x: auto; scrollbar-width: thin; }
 .tab-overview .overview-filters button { background: none; color: var(--text-dim); border: 0; border-bottom: 2px solid transparent; padding: 8px 1px; white-space: nowrap; }
 .overview-filters button[aria-pressed=true] { border-color: var(--accent); color: var(--text); }
-.overview-filters input, .overview-filters select { min-width: 0; width: min(185px, 42vw); height: 30px; font-size: 12px; padding: 0 8px; }
+.overview-filters select { min-width: 0; width: min(185px, 42vw); height: 30px; font-size: 12px; padding: 0 8px; }
+.overview-filters input { min-width: 0; width: min(230px, 46vw); height: 30px; font-size: 12px; padding: 0 8px; text-overflow: ellipsis; }
 .overview-filters span { font-variant-numeric: tabular-nums; color: var(--text-faint); }
 .overview-state, .overview-project, .overview-who { color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
 .overview-project { padding: 0 12px 7px; }

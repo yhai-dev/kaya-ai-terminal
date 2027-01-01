@@ -1808,6 +1808,7 @@ code, pre {
   flex-shrink: 0;
 }
 .settings-header h2 { font-size: 18px; margin: 0; }
+[data-surface-heading]:focus { outline: none; }
 .settings-nav-toggle, .settings-nav-backdrop { display: none; }
 .settings-navigation {
   display: flex;

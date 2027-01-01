@@ -41,7 +41,8 @@ export function paintViewport(
   if (canvas.width !== Math.ceil(width * scale)) canvas.width = Math.ceil(width * scale);
   if (canvas.height !== Math.ceil(height * scale)) canvas.height = Math.ceil(height * scale);
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  const background = "#0b0d10", foreground = "#e6e9ee";
+  // Match var(--bg-terminal) (#0e1012) on .overview-panes so object-fit: contain letterboxing has no two-tone seam.
+  const background = "#0e1012", foreground = "#e6e9ee";
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, width, height);
   const buffer = term.buffer.active;

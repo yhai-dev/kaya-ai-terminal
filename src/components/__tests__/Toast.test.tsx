@@ -93,4 +93,12 @@ describe("ToastContainer", () => {
       expect(screen.getByText("round-96 palette test")).toBeInTheDocument();
     },
   );
+
+  it("positions .toast-container below the 48px app topbar so toolbar buttons are never occluded", () => {
+    const match = TOAST_CSS_SOURCE.match(/\.toast-container\s*\{[^}]*\}/m);
+    expect(match).not.toBeNull();
+    const topMatch = match![0].match(/\btop:\s*(\d+)px\s*;/);
+    expect(topMatch).not.toBeNull();
+    expect(Number(topMatch![1])).toBeGreaterThanOrEqual(52);
+  });
 });

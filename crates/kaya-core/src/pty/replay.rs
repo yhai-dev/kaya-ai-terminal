@@ -24,6 +24,7 @@ pub(crate) struct ReplayProjector {
     rows: u16,
     cols: u16,
     degraded: bool,
+    pending_spaces: usize,
 }
 
 impl ReplayProjector {
@@ -35,18 +36,83 @@ impl ReplayProjector {
             rows,
             cols,
             degraded: false,
+            pending_spaces: 0,
+        }
+    }
+
+    fn process_raw(&mut self, bytes: &[u8]) -> bool {
+        if bytes.is_empty() {
+            return true;
+        }
+        let result = catch_unwind(AssertUnwindSafe(|| self.parser.process(bytes)));
+        if result.is_err() {
+            self.reset_after_panic();
+            return false;
+        }
+        true
+    }
+
+    fn flush_pending_spaces(&mut self) {
+        const SPACE_BUF: [u8; 256] = [b' '; 256];
+        let mut remaining = std::mem::take(&mut self.pending_spaces);
+        while remaining > 0 {
+            let step = remaining.min(SPACE_BUF.len());
+            if !self.process_raw(&SPACE_BUF[..step]) {
+                break;
+            }
+            remaining -= step;
         }
     }
 
     pub(crate) fn feed(&mut self, chunk: &[u8]) {
-        let result = catch_unwind(AssertUnwindSafe(|| self.parser.process(chunk)));
-        if result.is_err() {
-            self.reset_after_panic();
+        // Normalize full-width space padding terminated by CR (such as zsh
+        // PROMPT_SP recorded on a wider terminal) before feeding vt100 so
+        // narrow-width replay never soft-wraps padding spaces onto blank rows
+        // or indents the following prompt on subsequent narrow->wide reflow.
+        let mut i = 0;
+        while i < chunk.len() {
+            match chunk[i] {
+                b' ' => {
+                    let start = i;
+                    while i < chunk.len() && chunk[i] == b' ' {
+                        i += 1;
+                    }
+                    self.pending_spaces = self.pending_spaces.saturating_add(i - start);
+                }
+                b'\r' => {
+                    if self.pending_spaces > 0 {
+                        let (_, col) = self.parser.screen().cursor_position();
+                        let remaining = usize::from(self.cols).saturating_sub(usize::from(col));
+                        if col == 0 && self.pending_spaces >= usize::from(self.cols) {
+                            self.pending_spaces = 0;
+                            self.process_raw(b"\r");
+                        } else if col > 0 && self.pending_spaces > remaining {
+                            self.pending_spaces = 0;
+                            self.process_raw(b"\r\n");
+                        } else {
+                            self.flush_pending_spaces();
+                            self.process_raw(b"\r");
+                        }
+                    } else {
+                        self.process_raw(b"\r");
+                    }
+                    i += 1;
+                }
+                _ => {
+                    self.flush_pending_spaces();
+                    let start = i;
+                    while i < chunk.len() && chunk[i] != b' ' && chunk[i] != b'\r' {
+                        i += 1;
+                    }
+                    self.process_raw(&chunk[start..i]);
+                }
+            }
         }
     }
 
     #[cfg(test)]
     pub(crate) fn set_size(&mut self, rows: u16, cols: u16) {
+        self.flush_pending_spaces();
         self.rows = rows.max(1);
         self.cols = cols.max(1);
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -58,6 +124,7 @@ impl ReplayProjector {
     }
 
     pub(crate) fn finish(mut self) -> ReplayProjection {
+        self.flush_pending_spaces();
         let rendered = catch_unwind(AssertUnwindSafe(|| {
             self.parser
                 .screen_mut()
@@ -119,6 +186,7 @@ impl ReplayProjector {
 
     fn reset_after_panic(&mut self) {
         self.degraded = true;
+        self.pending_spaces = 0;
         self.parser = vt100::Parser::new(self.rows, self.cols, REPLAY_SCROLLBACK_ROWS);
     }
 }
@@ -285,5 +353,62 @@ mod tests {
         let out = project_scrollback(24, 80, std::iter::empty::<&[u8]>());
         assert_eq!(out.text, "");
         assert!(!out.degraded);
+    }
+
+    #[test]
+    fn zsh_prompt_sp_wider_than_replay_cols_does_not_indent_prompt_or_add_blank_rows() {
+        let spaces_160 = " ".repeat(160);
+        let log = format!(
+            "\x1b[?2026h{spaces_160}\r\r\x1b]0;zsh\x07\r\x1b[0m\x1b[Jbogon% echo KAYA_RC3_TAB2_READY\r\nKAYA_RC3_TAB2_READY\r\n{spaces_160}\r\r\x1b]0;zsh\x07\r\x1b[0m\x1b[Jbogon% "
+        );
+        // Single-chunk replay at narrower Split width (cols=89 < recorded cols=160)
+        let out = project_scrollback(44, 89, [log.as_bytes()]);
+        assert_eq!(
+            out.text,
+            "bogon% echo KAYA_RC3_TAB2_READY\nKAYA_RC3_TAB2_READY\nbogon% "
+        );
+        assert!(!out.degraded);
+
+        // Multi-chunk replay splitting right across the space run and trailing CR
+        let bytes = log.as_bytes();
+        let split_a = 100;
+        let split_b = 168;
+        let out_chunked = project_scrollback(
+            44,
+            89,
+            [
+                &bytes[..split_a],
+                &bytes[split_a..split_b],
+                &bytes[split_b..],
+            ],
+        );
+        assert_eq!(out_chunked.text, out.text);
+    }
+
+    #[test]
+    fn narrow_replay_never_concatenates_wrapped_trailing_spaces_onto_next_prompt() {
+        for pad_len in [160usize, 220usize] {
+            let spaces = " ".repeat(pad_len);
+            let log = format!("partial{spaces}\rbogon% ");
+            let out = project_scrollback(24, 89, [log.as_bytes()]);
+            let lines: Vec<&str> = out.text.lines().collect();
+            assert_eq!(lines, vec!["partial", "bogon% "]);
+            assert!(!out.text.contains("    bogon%"));
+        }
+    }
+
+    #[test]
+    fn short_space_overwrite_before_cr_still_overwrites_same_line() {
+        let out = project_scrollback(24, 80, [b"loading...   \rdone\x1b[K"]);
+        assert_eq!(out.text, "done");
+        assert!(!out.degraded);
+
+        // Padding spaces filling up to the exact right edge (col + spaces == cols)
+        // stays on the same line on CR rather than emitting a newline.
+        let edge_pad = " ".repeat(70);
+        let edge_log = format!("loading...{edge_pad}\rdone\x1b[K");
+        let edge_out = project_scrollback(24, 80, [edge_log.as_bytes()]);
+        assert_eq!(edge_out.text, "done");
+        assert!(!edge_out.degraded);
     }
 }

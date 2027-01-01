@@ -32,6 +32,12 @@ describe("terminal thumbnails", () => {
     const text = () => ctx.fillText.mock.calls.map(([ch]) => ch).join("");
     paintViewport(canvas, browser(term));
     expect(text()).toBe("abc");
+    expect(ctx.fillRect).toHaveBeenCalledWith(0, 0, 180, 60);
+    expect(ctx.fillStyle).toBe("#e6e9ee");
+    const firstFillColors: string[] = [];
+    ctx.fillRect.mockImplementation(() => { firstFillColors.push(ctx.fillStyle); });
+    paintViewport(canvas, browser(term));
+    expect(firstFillColors[0]).toBe("#0e1012");
     expect(term.buffer.active.viewportY).toBe(0);
     await write(term, "\x1b[?1049h\x1b[H\x1b[2Jxyz");
     ctx.fillText.mockClear();
