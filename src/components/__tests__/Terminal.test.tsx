@@ -7208,6 +7208,35 @@ describe("Terminal — Windows Ctrl+Shift 应用热键不泄漏进 PTY(v2.1.9)",
     }
   });
 
+  it("Windows 中文 IME Process/229 + KeyC:有选区时走复制且零 PTY 写入,无选区时发 \\x03 + manual_cancel", () => {
+    const { overlay } = renderFocusedTerminal();
+    const term = lastMockTermRef.current!;
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      const imeCtrlC = { key: "Process", code: "KeyC", keyCode: 229, ctrlKey: true };
+      term.hasSelection = () => true;
+      term.getSelection = () => "selected-ime-copy";
+      invokeMock.mockClear();
+      const copyEv = dispatchKey(overlay, imeCtrlC);
+      expect(copyEv.defaultPrevented).toBe(true);
+      expect(writeText).toHaveBeenCalledWith("selected-ime-copy");
+      expect(getWriteArgs()).toEqual([]);
+
+      term.hasSelection = () => false;
+      invokeMock.mockClear();
+      const cancelEv = dispatchKey(overlay, imeCtrlC);
+      expect(cancelEv.defaultPrevented).toBe(true);
+      expect(getWriteData()).toEqual(["\x03"]);
+      const call = invokeMock.mock.calls.find(([cmd]) => cmd === "write_to_shell");
+      expect(call?.[1]).toMatchObject({ args: { data: "\x03", manual_cancel: true } });
+    } finally {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   it("Ctrl+V / Ctrl+Shift+V 由原生 paste 事件按序写入，不异步读取后补发", async () => {
     const { overlay } = renderFocusedTerminal();
     const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
