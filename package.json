@@ -26,7 +26,7 @@
     "test": "node scripts/with-test-resource.mjs frontend-full -- npm run test:unlocked",
     "test:unlocked": "npm run test:scripts && node --test tests/live/scenarios/*.test.mjs && node scripts/vitest-workers.mjs",
     "test:scripts": "node --test scripts/*.test.mjs",
-    "test:fast": "vitest run --pool=vmForks --maxWorkers=8",
+    "test:fast": "node scripts/vitest-workers.mjs --pool=vmForks --testTimeout=15000",
     "test:watch": "vitest",
     "test:coverage": "node scripts/with-test-resource.mjs frontend-full -- node scripts/vitest-workers.mjs --coverage",
     "test:e2e": "node scripts/with-test-resource.mjs e2e-local -- node scripts/playwright-with-port.mjs",

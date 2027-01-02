@@ -1,9 +1,26 @@
 // Vitest global setup — runs once before every test file.
 // Mocks Tauri's IPC + event bridges so frontend code can be exercised in
 // jsdom without a real native runtime.
+import { webcrypto } from "node:crypto";
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
+
+// Vitest `--pool=vmForks`（`npm run test:fast` / CI `tiered-verify` 使用）在
+// Node vm.Context 中初始化 jsdom 时，`window.crypto` 可能缺失 WebCrypto
+// `subtle` 实现；将其回填至 `node:crypto` 的 `webcrypto`，保证 `vmForks`
+// 与标准 `forks` 池行为完全一致。
+if (!globalThis.crypto) {
+  Object.defineProperty(globalThis, "crypto", {
+    value: webcrypto,
+    configurable: true,
+  });
+} else if (!globalThis.crypto.subtle) {
+  Object.defineProperty(globalThis.crypto, "subtle", {
+    value: webcrypto.subtle,
+    configurable: true,
+  });
+}
 
 // jsdom 没有 canvas renderer。显式返回不可用，让 xterm 使用其 Node
 // 颜色解析回退；图像/像素用例须提供自己的 context，不伪造渲染结果，

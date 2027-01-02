@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 test("标准与覆盖率共用有界 worker 入口", async () => {
   const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url)));
   assert.match(pkg.scripts["test:unlocked"], /scripts\/vitest-workers.mjs/);
+  assert.match(pkg.scripts["test:fast"], /scripts\/vitest-workers\.mjs.*--pool=vmForks.*--testTimeout=15000/);
   assert.match(pkg.scripts["test:coverage"], /frontend-full.*scripts\/vitest-workers.mjs --coverage/);
 });
 test("worker 上限兼容小机器且最多四个", async () => {
