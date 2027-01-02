@@ -117,6 +117,40 @@ describe("AgentsSidebar", () => {
     expect(screen.queryByTestId("agent-runtime-config-open-p1")).toBeNull();
     expect(screen.queryByTestId("project-access-open-p2")).toBeNull();
     expect(screen.queryByTestId("agents-card-more-p1")).toBeNull();
+    expect(screen.getByTestId("agents-sidebar-item-p1")).toHaveClass("agents-card--running");
+    expect(screen.getByTestId("agents-sidebar-item-p2")).toHaveClass("agents-card--waiting");
+  });
+
+  it("AGY 卡片容器态与 pill 随 idle/done/error 原生状态同步切换", () => {
+    useStore.setState({ agentsSidebarOpen: true });
+    useStore.getState().setTerminalTabs(
+      ["p1", "p2", "p3"].map((id) => ({
+        id: `tab_${id}`,
+        layout: { kind: "leaf" as const, paneId: id },
+        panes: {
+          [id]: { id, sessionId: `session-${id}`, title: id, cwd: "~", hasForeground: false, status: "alive" as const, createdAt: 1 },
+        },
+        activePaneId: id,
+        createdAt: 1,
+      })),
+    );
+    const states = ["idle", "done", "error"] as const;
+    const entries = states.map((state, i) => {
+      const id = `p${i + 1}`;
+      return {
+        ...entry(id),
+        agent_id: "antigravity-cli",
+        display_name: "Antigravity CLI",
+        agy_status: { session_id: `session-${id}`, generation: `proc-${id}`, revision: "1", state },
+      };
+    });
+    applyAgentStatusSnapshot(entries);
+    render(<AgentsSidebar />);
+    expect(screen.getByTestId("agents-sidebar-item-p1")).toHaveClass("agents-card--idle");
+    expect(screen.getByTestId("agents-sidebar-item-p2")).toHaveClass("agents-card--idle");
+    const errCard = screen.getByTestId("agents-sidebar-item-p3");
+    expect(errCard).toHaveClass("agents-card--running");
+    expect(errCard.querySelector(".agents-pill--error")).toHaveTextContent("本轮失败");
   });
 
   it("waiting 只索引到统一待处理抽屉，不直接回答或激活实例", async () => {

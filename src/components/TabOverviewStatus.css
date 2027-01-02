@@ -13,7 +13,7 @@
 .overview-who span { color: var(--text-dim); margin-left: 4px; }
 .tab-overview [data-tone=waiting] { color: var(--orange); }
 .tab-overview [data-tone=running] { color: var(--info); }
-.tab-overview [data-tone=dead] { color: var(--red); }
+.tab-overview [data-tone=dead], .tab-overview [data-tone=error] { color: var(--red); }
 @media (max-width: 900px) { .overview-filters > div { width: 100%; } }
 .overview-empty { margin: auto; display: grid; justify-items: center; gap: 12px; }
 .overview-empty .overview-clear { color: var(--accent); padding: 6px; }

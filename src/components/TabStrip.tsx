@@ -168,6 +168,19 @@ function TabButton({
   useSyncExternalStore(subscribeRunningAgents, runningAgentsVersion);
   const useObservation = usesObservationFeed();
   const currentPanes = (liveTab ?? tab).panes;
+  const activePaneHasRunningAgent = Boolean(
+    activePane &&
+      activePane.status === "alive" &&
+      getRunningAgent(activePane.id),
+  );
+  const effectiveHasForeground = paneHasForeground || activePaneHasRunningAgent;
+  const paneAgyState = (paneId: string) => {
+    const pane = currentPanes[paneId];
+    if (!pane || pane.status !== "alive" || !pane.sessionId) return undefined;
+    const agent = getRunningAgent(paneId);
+    if (!agent || !isTerminalOnlyAgent(agent.agentId)) return undefined;
+    return agent.agyState;
+  };
   const paneObservableState = (paneId: string) => {
     const agent = getRunningAgent(paneId);
     if (!agent || isTerminalOnlyAgent(agent.agentId)) return undefined;
@@ -175,8 +188,12 @@ function TabButton({
     if (observation?.projection) return mainStateForProjection(observation.projection);
     return "unknown";
   };
+  const activeAgyState = activePane ? paneAgyState(activePane.id) : undefined;
   const observationState = useObservation && activePane ? paneObservableState(activePane.id) : undefined;
   const waitingPaneId = paneIds.find((pid) => {
+    if (paneAgyState(pid) === "waiting" && !isInteractionBadgeSuppressed(pid)) {
+      return true;
+    }
     if (!useObservation) return isInteractionWaiting(pid);
     const state = paneObservableState(pid);
     if (state === undefined || state === "unknown" || state === "conflict") {
@@ -184,7 +201,13 @@ function TabButton({
     }
     return mainStateIsWaiting(state) && !isInteractionBadgeSuppressed(pid);
   });
-  const observationTitle = observationState ? t(`settings:agents.observation.mainState.${observationState}`) : undefined;
+  const waitingAgyState = waitingPaneId ? paneAgyState(waitingPaneId) : undefined;
+  const agyTitleState = activeAgyState ?? (!observationState ? waitingAgyState : undefined);
+  const observationTitle = observationState
+    ? t(`settings:agents.observation.mainState.${observationState}`)
+    : agyTitleState
+      ? t(`chat:antigravityState.${agyTitleState}`)
+      : undefined;
   const tabTitle = paneStatus === "dead" ? t("tabs.dead") : observationTitle;
 
   return (
@@ -241,13 +264,14 @@ function TabButton({
       data-tab-id={tab.id}
       data-tab-index={index}
       data-observation-state={observationState}
+      data-agy-state={activeAgyState}
       data-dragging={isDragging ? "true" : undefined}
       data-drop-pos={dropPos ?? undefined}
     >
       <span className="tab-strip-tab-indicator" aria-hidden="true">
         {paneStatus === "dead"
           ? "✕"
-          : paneHasForeground
+          : effectiveHasForeground
             ? "●"
             : "○"}
       </span>

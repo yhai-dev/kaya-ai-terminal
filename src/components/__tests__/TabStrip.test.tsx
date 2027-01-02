@@ -2404,6 +2404,182 @@ describe("TabStrip ObservationFeed 豁免与回退", () => {
     expect(screen.getByTestId("tab-waiting-badge")).toBeInTheDocument();
   });
 
+  it("AGY 原生 OSC 7501 状态（waiting/working/idle/done/error）驱动 Tab 顶栏等待角标、状态标题与前台圆点", async () => {
+    const idleAgyTab = makeTab("t1", {
+      sessionId: "s1",
+      title: "shell",
+      cwd: "~/.kaya",
+      hasForeground: false,
+      createdAt: 1,
+    });
+    mockUseTerminalTabs.mockReturnValue({
+      tabs: [idleAgyTab],
+      activeTabId: "t1",
+      activeTab: idleAgyTab,
+      createTab: vi.fn(),
+      closeTab: vi.fn(),
+      selectTab: vi.fn(),
+      reorderTabs: vi.fn(),
+      setActiveXtermRef: vi.fn(),
+    });
+    useStore.getState().setTerminalTabs([idleAgyTab]);
+
+    applyAgentStatusSnapshot([
+      {
+        tab_id: "t1",
+        agent_id: "antigravity-cli",
+        display_name: "Antigravity CLI",
+        state: "running",
+        excerpt: "",
+        options: [],
+        agy_status: {
+          session_id: "s1",
+          generation: "42:10",
+          revision: "1",
+          state: "waiting",
+        },
+      },
+    ]);
+
+    render(<TabStrip />);
+    const tabEl = screen.getAllByRole("tab")[0];
+    expect(tabEl).toHaveAttribute("title", "shell — 等待输入或审批");
+    expect(tabEl).toHaveAttribute("data-agy-state", "waiting");
+    expect(tabEl).not.toHaveAttribute("data-observation-state");
+    expect(screen.getByTestId("tab-waiting-badge")).toBeInTheDocument();
+    expect(tabEl.querySelector(".tab-strip-tab-indicator")?.textContent).toBe("●");
+
+    const { applyAgyStatus } = await import("../../lib/runningAgents");
+    const transitions = [
+      ["2", "working", "shell — 工作中"],
+      ["3", "idle", "shell — 就绪"],
+      ["4", "done", "shell — 本轮已完成"],
+      ["5", "error", "shell — 本轮失败"],
+    ] as const;
+    for (const [revision, state, expectedTitle] of transitions) {
+      act(() => {
+        applyAgyStatus({
+          tab_id: "t1",
+          session_id: "s1",
+          generation: "42:10",
+          revision,
+          state,
+        });
+      });
+      expect(tabEl).toHaveAttribute("title", expectedTitle);
+      expect(tabEl).toHaveAttribute("data-agy-state", state);
+      expect(screen.queryByTestId("tab-waiting-badge")).toBeNull();
+    }
+
+    // 会话换代后旧 OSC 7501 状态自动失效，不残留旧标题或等待角标。
+    act(() => {
+      const rotated = makeTab("t1", {
+        sessionId: "s2",
+        title: "shell",
+        cwd: "~/.kaya",
+        hasForeground: false,
+        createdAt: 1,
+      });
+      mockUseTerminalTabs.mockReturnValue({
+        tabs: [rotated],
+        activeTabId: "t1",
+        activeTab: rotated,
+        createTab: vi.fn(),
+        closeTab: vi.fn(),
+        selectTab: vi.fn(),
+        reorderTabs: vi.fn(),
+        setActiveXtermRef: vi.fn(),
+      });
+      useStore.getState().setTerminalTabs([rotated]);
+    });
+    expect(tabEl).toHaveAttribute("title", "shell");
+    expect(tabEl).not.toHaveAttribute("data-agy-state");
+    expect(screen.queryByTestId("tab-waiting-badge")).toBeNull();
+  });
+
+  it("分屏 Tab 内后台分屏的 AGY 进入 waiting 时显示等待角标并点击切焦至该分屏", async () => {
+    const splitTab = {
+      id: "tab-split",
+      layout: {
+        kind: "split" as const,
+        id: "split-1",
+        dir: "row" as const,
+        ratio: 0.5,
+        first: { kind: "leaf" as const, paneId: "p-shell" },
+        second: { kind: "leaf" as const, paneId: "p-agy" },
+      },
+      panes: {
+        "p-shell": {
+          id: "p-shell",
+          sessionId: "sid-shell",
+          title: "zsh",
+          cwd: "~/.kaya",
+          hasForeground: false,
+          status: "alive" as const,
+          createdAt: 1,
+        },
+        "p-agy": {
+          id: "p-agy",
+          sessionId: "sid-agy",
+          title: "agy",
+          cwd: "~/.kaya",
+          hasForeground: true,
+          status: "alive" as const,
+          createdAt: 2,
+        },
+      },
+      activePaneId: "p-shell",
+      createdAt: 1,
+    };
+    const setActivePaneId = vi.fn((tabId: string, paneId: string) =>
+      useStore.setState((s: any) => ({
+        terminal: {
+          ...s.terminal,
+          tabs: s.terminal.tabs.map((t: any) =>
+            t.id === tabId ? { ...t, activePaneId: paneId } : t,
+          ),
+        },
+      })),
+    );
+    useStore.setState({ setActivePaneId } as any);
+    mockUseTerminalTabs.mockReturnValue({
+      tabs: [splitTab],
+      activeTabId: "other-tab",
+      activeTab: splitTab,
+      createTab: vi.fn(),
+      closeTab: vi.fn(),
+      selectTab: vi.fn(),
+      reorderTabs: vi.fn(),
+      setActiveXtermRef: vi.fn(),
+    });
+    useStore.getState().setTerminalTabs([splitTab]);
+
+    applyAgentStatusSnapshot([
+      {
+        tab_id: "p-agy",
+        agent_id: "antigravity-cli",
+        display_name: "Antigravity CLI",
+        state: "running",
+        excerpt: "",
+        options: [],
+        agy_status: {
+          session_id: "sid-agy",
+          generation: "99:1",
+          revision: "1",
+          state: "waiting",
+        },
+      },
+    ]);
+
+    render(<TabStrip />);
+    const tabEl = screen.getAllByRole("tab")[0];
+    expect(tabEl).toHaveAttribute("title", "zsh — 等待输入或审批");
+    const badge = screen.getByTestId("tab-waiting-badge");
+    fireEvent.click(badge);
+    expect(useStore.getState().terminal.activeTabId).toBe("tab-split");
+    expect(setActivePaneId).toHaveBeenCalledWith("tab-split", "p-agy");
+  });
+
   it("普通 Agent 启用 ObservationFeed 但尚无 projection（unknown）时回退 legacy 等待徽标", () => {
     applyAgentStatusSnapshot([
       {

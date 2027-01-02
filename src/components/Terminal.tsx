@@ -112,6 +112,7 @@ import {
   writeDomainBusyRecovery,
 } from "../lib/writeFailureLog";
 import { reconnectShell } from "../lib/reconnect";
+import { scheduleRunningAgentStatusRefresh } from "../lib/runningAgents";
 import { toast } from "../lib/toast";
 import { TerminalRecoveryBar } from "./TerminalRecoveryBar";
 
@@ -2223,6 +2224,7 @@ export const Terminal = memo(function Terminal({
         // 托管热接回分支:丢弃磁盘静态历史 prep,直接按块流式恢复实时
         // `live_snapshot_id` (主屏尾部 + vt100 屏态)后再解锁 live 缓冲。
         if (reattached) {
+          scheduleRunningAgentStatusRefresh();
           historyPrep?.abandon();
           preparedHistory = { replayId: null, degraded: false };
           setHasHistory(Boolean(activeLiveSnapshotId));

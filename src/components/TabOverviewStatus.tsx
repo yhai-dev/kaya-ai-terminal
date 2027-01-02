@@ -75,6 +75,7 @@ export function useTabOverviewStatus(tabs: TerminalTab[], view: ReturnType<typeo
           : (!main && legacy === "waiting") || isInteractionWaiting(p.id));
       const running = main ? main === "running" : legacy === "running" || legacy === "working";
       const dead = p.status === "dead";
+      const error = alive && visible?.agyState === "error";
       const state = dead ? t("common:tabs.dead") : !alive ? t("common:starting")
         : main ? t("settings:agents.observation.mainState." + main)
         : visible?.agyState ? t("chat:antigravityState." + visible.agyState)
@@ -87,7 +88,7 @@ export function useTabOverviewStatus(tabs: TerminalTab[], view: ReturnType<typeo
       const matches = (!group || group === project.key)
         && [title, ...fields].join(" ").toLowerCase().includes(query.trim().toLowerCase());
       const target = waiting && coding && visible && !agy && pending.has(p.id);
-      return { p, agent, handle, project, state, hint, matches, alive, waiting, running, dead, target };
+      return { p, agent, handle, project, state, hint, matches, alive, waiting, running, dead, error, target };
     });
     const shell = rows.every(r => !r.agent);
     const filteredRows = rows.filter(r => r.matches);
@@ -114,10 +115,10 @@ export function useTabOverviewStatus(tabs: TerminalTab[], view: ReturnType<typeo
         return useStore.getState().codingMode && current?.status === "alive" && current.sessionId === sessionId
           && !isInteractionBadgeSuppressed(id) && sameWaitingDecision(waiting.agent, getRunningAgent(id));
       },
-      heading: <span className="overview-state" data-tone={w ? "waiting" : r ? "running" : lost ? "dead" : ""} title={label}>{label}</span>,
+      heading: <span className="overview-state" data-tone={w ? "waiting" : r ? "running" : lost ? "dead" : focus.error ? "error" : ""} title={label}>{label}</span>,
       project: <div className="overview-project" title={project}>{project}</div>,
       panes: Object.fromEntries(rows.map(row => [row.p.id, <span className="overview-who" title={row.hint}>
-        {row.handle} <span data-tone={row.waiting ? "waiting" : row.running ? "running" : row.dead ? "dead" : ""}>{row.state}</span>
+        {row.handle} <span data-tone={row.waiting ? "waiting" : row.running ? "running" : row.dead ? "dead" : row.error ? "error" : ""}>{row.state}</span>
       </span>])),
       footer: <><code title={focus.p.cwd}>{focus.p.cwd}</code>
         <span data-tone={lost ? "dead" : ""}>{t("overview.connected", { live: rows.filter(row => row.alive).length, total: rows.length })}</span></>,

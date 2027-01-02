@@ -282,17 +282,19 @@ function upsertFromEntry(
   // (running 条目无 busy 摘要)会把此前保留的「最近」摘要抹掉,卡片
   // 留白。
   const keepPrevExcerpt = e.excerpt === "" && prev !== undefined && prev.excerpt !== "";
+  const effectiveState: RunningAgentInfo["state"] =
+    !origin && isTerminalOnlyAgent(e.agent_id) ? "running" : e.state;
   agents.set(e.tab_id, {
     paneId: e.tab_id,
     agentId: e.agent_id,
     displayName: e.display_name,
     instanceId,
     instanceNumber,
-    state: e.state,
+    state: effectiveState,
     excerpt: keepPrevExcerpt ? prev!.excerpt : e.excerpt,
     excerptSticky: keepPrevExcerpt, // 保留的「最近」摘要 = 陈旧标记
     options: e.options,
-    waitingRevision: e.state === "waiting"
+    waitingRevision: effectiveState === "waiting"
       ? (prev?.state === "waiting" && prev.agentId === e.agent_id && prev.excerpt === e.excerpt
         && prev.options.length === e.options.length
         && prev.options.every((option, index) => option.key === e.options[index].key
@@ -660,13 +662,30 @@ export function removeRunningAgent(paneId: string): void {
  *  agent_state / 远程全链路随之刷新。这里重拉只是触发后顺带对齐到最新
  *  注册表值(哨兵 2s tick 内落定),不再承担修复职责。fire-and-forget:
  *  失败静默(事件增量与下次侧栏展开会自愈);无运行中条目时零成本跳过。 */
+let scheduledRefreshEpoch: number | null = null;
+
 export function refreshRunningAgentStatuses(options?: { includeEmpty: boolean }): void {
   if (!options?.includeEmpty && agents.size === 0) return;
   const snapshot = beginAgentStatusSnapshot();
   void agentStatusSnapshot()
-    .then((entries) => snapshot.apply(entries))
+    .then((entries) => {
+      if (Array.isArray(entries)) snapshot.apply(entries);
+    })
     .catch(() => {})
     .finally(() => snapshot.cancel());
+}
+
+/** 合并同一微任务批次内的托管 PTY 热接回状态同步，避免多分屏恢复时重复发起快照 IPC。 */
+export function scheduleRunningAgentStatusRefresh(): void {
+  if (scheduledRefreshEpoch === snapshotEpoch) return;
+  const targetEpoch = snapshotEpoch;
+  scheduledRefreshEpoch = targetEpoch;
+  queueMicrotask(() => {
+    if (scheduledRefreshEpoch !== targetEpoch) return;
+    scheduledRefreshEpoch = null;
+    if (targetEpoch !== snapshotEpoch) return;
+    refreshRunningAgentStatuses({ includeEmpty: true });
+  });
 }
 
 function currentAgyState(a: RunningAgentInfo): RunningAgentInfo["agyState"] {
@@ -710,6 +729,7 @@ export function runningAgentsSummary(list = listRunningAgents()): { count: numbe
 
 export function __resetRunningAgentsForTests(): void {
   snapshotEpoch++;
+  scheduledRefreshEpoch = null;
   activeSnapshots.clear();
   agents.clear();
   agyStatuses.clear();

@@ -251,9 +251,11 @@ pub(crate) fn antigravity_interactive_args(args: &[String]) -> bool {
             | "continue"
             | "dangerously-skip-permissions"
             | "new-project"
+            | "no-server"
             | "remote-agent"
             | "remote-control"
-            | "sandbox" => {
+            | "sandbox"
+            | "server" => {
                 if !matches!(inline, None | Some("true" | "false")) {
                     return false;
                 }
@@ -1090,6 +1092,14 @@ mod tests {
                 &["--settings", r#"{"path":"folder with spaces"}"#, "-c"],
                 true,
             ),
+            (&["--no-server"], true),
+            (&["--server"], true),
+            (&["--no-server=true", "-c"], true),
+            (&["--server=false"], true),
+            (&["--server=http://127.0.0.1:4400"], false),
+            (&["--no-server=invalid"], false),
+            (&["server", "start"], false),
+            (&["agentview"], false),
             (&["--model", "gemini", "-p", "prompt"], false),
             (&["--print=prompt"], false),
             (&["--prompt", "prompt"], false),

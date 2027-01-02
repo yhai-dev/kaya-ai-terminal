@@ -534,4 +534,74 @@ describe("Terminal D1 hosted PTY live reattach", () => {
     });
     expect(isSurvivingHostedPane("pane_mid_detach")).toBe(false);
   });
+
+  it("reattaching a surviving hosted AGY pane refreshes agent_status_snapshot under the landed GUI session_id", async () => {
+    const { getRunningAgent, __resetRunningAgentsForTests } = await import("../../lib/runningAgents");
+    __resetRunningAgentsForTests();
+
+    setPtyHostStatus({
+      mode: "hosted",
+      host_count: 1,
+      live_sessions: 1,
+      live_pane_ids: ["pane_agy_reattach"],
+      live_pane_agents: { pane_agy_reattach: "antigravity-cli" },
+    });
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "prepare_scrollback_replay") {
+        return { replay_id: "disk-replay-agy", total_bytes: 0, degraded: false };
+      }
+      if (cmd === "create_shell_session") {
+        return {
+          session_id: "gui_agy_1",
+          reattached: true,
+          live_snapshot_id: "snap_agy_1",
+        };
+      }
+      if (cmd === "read_live_attach_snapshot") {
+        return { data: "", next_offset: 0, done: true };
+      }
+      if (cmd === "agent_status_snapshot") {
+        return [
+          {
+            tab_id: "pane_agy_reattach",
+            agent_id: "antigravity-cli",
+            display_name: "Antigravity CLI",
+            state: "running",
+            excerpt: "",
+            options: [],
+            agy_status: {
+              session_id: "gui_agy_1",
+              generation: "501:900",
+              revision: "2",
+              state: "waiting",
+            },
+          },
+        ];
+      }
+      return undefined;
+    });
+
+    const tab = makeTab("pane_agy_reattach", { status: "pending", sessionId: "" });
+    useStore.setState({
+      shell: { sessionId: null, shell: "/bin/zsh", cwd: "/tmp" },
+      shellAlive: false,
+      terminal: { tabs: [tab], activeTabId: "pane_agy_reattach" },
+    });
+
+    const { unmount } = render(<Harness />);
+    try {
+      await waitForCondition(
+        () => getRunningAgent("pane_agy_reattach")?.agyState === "waiting",
+      );
+      expect(getRunningAgent("pane_agy_reattach")).toMatchObject({
+        agentId: "antigravity-cli",
+        state: "running",
+        agyState: "waiting",
+      });
+    } finally {
+      unmount();
+      __resetRunningAgentsForTests();
+    }
+  });
 });
