@@ -317,6 +317,10 @@
   color: var(--info);
   background: var(--info-bg);
 }
+.agents-pill--error {
+  color: var(--red);
+  background: var(--red-bg);
+}
 .agents-pill--observation {
   flex-shrink: 1;
   min-width: 0;

@@ -1555,10 +1555,14 @@ pub(crate) fn agent_status_entries_from_registry(
         .into_iter()
         .filter(|(_, e)| e.state != AgentRunState::Exited)
         .map(|(tab_id, e)| {
-            let state = match e.state {
-                AgentRunState::Waiting => "waiting",
-                AgentRunState::Idle => "idle",
-                _ => "running",
+            let state = if e.agent_id == ANTIGRAVITY_CLI_ID {
+                "running"
+            } else {
+                match e.state {
+                    AgentRunState::Waiting => "waiting",
+                    AgentRunState::Idle => "idle",
+                    _ => "running",
+                }
             };
             AgentStatusEntry {
                 tab_id,
@@ -1580,19 +1584,27 @@ pub(crate) fn agent_status_entries_from_registry(
         .collect()
 }
 
-#[tauri::command]
-pub async fn agent_status_snapshot(
-    state_registry: tauri::State<'_, kaya_core::agents::state_registry::AgentStateRegistry>,
-    pty: tauri::State<'_, crate::pty_tauri::PtyState>,
-) -> Result<Vec<AgentStatusEntry>, String> {
-    // v2.4.0(2026-09-23):纯读注册表,无 ps / 屏幕渲染,无需 spawn_blocking。
-    let mut entries = agent_status_entries_from_registry(&state_registry);
+pub(crate) fn agent_status_snapshot_entries(
+    state_registry: &kaya_core::agents::state_registry::AgentStateRegistry,
+    pty: &crate::pty_tauri::PtyState,
+) -> Vec<AgentStatusEntry> {
+    let mut entries = agent_status_entries_from_registry(state_registry);
     let mut agy_statuses = pty.agy_status_snapshot();
     for entry in &mut entries {
         if entry.agent_id == ANTIGRAVITY_CLI_ID {
             entry.agy_status = agy_statuses.remove(&entry.tab_id);
         }
     }
+    entries
+}
+
+#[tauri::command]
+pub async fn agent_status_snapshot(
+    state_registry: tauri::State<'_, kaya_core::agents::state_registry::AgentStateRegistry>,
+    pty: tauri::State<'_, crate::pty_tauri::PtyState>,
+) -> Result<Vec<AgentStatusEntry>, String> {
+    // v2.4.0(2026-09-23):纯读注册表,无 ps / 屏幕渲染,无需 spawn_blocking。
+    let entries = agent_status_snapshot_entries(&state_registry, &pty);
     let _ = kaya_core::app_log::io::append_line(
         "interaction_watch",
         "info",
@@ -1603,6 +1615,45 @@ pub async fn agent_status_snapshot(
     )
     .await;
     Ok(entries)
+}
+
+pub(crate) fn publish_reconciled_agy_statuses<'a>(
+    state_registry: &kaya_core::agents::state_registry::AgentStateRegistry,
+    reconciled: Vec<crate::pty_tauri::agy_status::AgyStatusEvent>,
+    agy_confirmed: &[(&'a str, &'a str, &'a Arc<AtomicBool>)],
+    now_ts: std::time::SystemTime,
+    mut emit_agy: impl FnMut(crate::pty_tauri::agy_status::AgyStatusEvent),
+) {
+    let agy_candidates: std::collections::HashMap<&str, (&str, &Arc<AtomicBool>)> = agy_confirmed
+        .iter()
+        .map(|&(tab_id, gen, alive)| (tab_id, (gen, alive)))
+        .collect();
+    let mut updated_agy_tabs: Vec<String> = Vec::new();
+    for status in reconciled {
+        let tab_id = status.tab_id().to_owned();
+        let sampled_cwd = agy_candidates
+            .get(tab_id.as_str())
+            .and_then(|(gen, alive)| sample_verified_agy_cwd(gen, Some(*alive)));
+        sync_agy_registry_status(state_registry, &tab_id, status.state(), sampled_cwd, now_ts);
+        updated_agy_tabs.push(tab_id);
+        emit_agy(status);
+    }
+    for (tab_id, (gen, alive)) in agy_candidates {
+        if updated_agy_tabs.iter().any(|t| t == tab_id) {
+            continue;
+        }
+        let needs_cwd = kaya_core::agents::state_registry::entry_snapshot(state_registry, tab_id)
+            .is_some_and(|e| e.agent_id == ANTIGRAVITY_CLI_ID && e.cwd.is_none());
+        if needs_cwd {
+            if let Some(sampled_cwd) = sample_verified_agy_cwd(gen, Some(alive)) {
+                kaya_core::agents::state_registry::set_agy_cwd(
+                    state_registry,
+                    tab_id,
+                    Some(sampled_cwd),
+                );
+            }
+        }
+    }
 }
 
 pub(crate) fn sync_agy_registry_status(
@@ -3551,6 +3602,22 @@ pub fn spawn_interaction_watcher(
                     options: Vec::new(),
                 });
             }
+            // 先完成 PtyState 内 AGY OSC 7501 对账，使随后 agent_appeared 触发的
+            // 前端即时 agent_status_snapshot 不会读到空 agy_status。
+            let agy_confirmed: Vec<(&str, &str, &Arc<AtomicBool>)> = observations
+                .iter()
+                .filter_map(|obs| {
+                    if obs.agent_id.as_deref() != Some(ANTIGRAVITY_CLI_ID) {
+                        return None;
+                    }
+                    let gen = obs.instance_generation.as_deref()?;
+                    let grid_alive = &captured.get(&obs.tab_id)?.grid_alive;
+                    Some((obs.tab_id.as_str(), gen, grid_alive))
+                })
+                .collect();
+            let reconciled_agy_statuses = app
+                .state::<crate::pty_tauri::PtyState>()
+                .reconcile_agy_status(agy_confirmed.iter().copied());
             for evt in events {
                 let payload = match evt {
                     InteractionEvent::Waiting {
@@ -3706,6 +3773,17 @@ pub fn spawn_interaction_watcher(
                     }
                 }
             }
+            // 与上述生命周期事件同轮次、紧随 RegistrySink 建档之后（并在跨机 await 之前）
+            // 将已对账的 AGY OSC 状态同步进本地只读注册表并推送给 WebView。
+            publish_reconciled_agy_statuses(
+                &state_registry,
+                reconciled_agy_statuses,
+                &agy_confirmed,
+                std::time::SystemTime::now(),
+                |status| {
+                    let _ = app.emit("agy:status", status);
+                },
+            );
             // 沿用目录变化的定向补推；每个 OSC prompt 本身不触碰远端运行态。
             if !changed_cwd_tabs.is_empty() {
                 emit_remote_cwd_updates(&status_sink_registry, &state_registry, &changed_cwd_tabs);
@@ -3762,60 +3840,6 @@ pub fn spawn_interaction_watcher(
             }
             // 与上述生命周期事件同轮次、有序，OSC 状态同时更新本地只读注册表与 WebView。
             // 它不经过 AgentStatusSink、队列或协调观察，也不发布到远端 peer。
-            let now_ts = std::time::SystemTime::now();
-            let agy_confirmed: Vec<(&str, &str, &Arc<AtomicBool>)> = observations
-                .iter()
-                .filter_map(|obs| {
-                    if obs.agent_id.as_deref() != Some(ANTIGRAVITY_CLI_ID) {
-                        return None;
-                    }
-                    let gen = obs.instance_generation.as_deref()?;
-                    let grid_alive = &captured.get(&obs.tab_id)?.grid_alive;
-                    Some((obs.tab_id.as_str(), gen, grid_alive))
-                })
-                .collect();
-            let agy_cwd_candidates: std::collections::HashMap<&str, &str> = agy_confirmed
-                .iter()
-                .map(|&(tab_id, gen, _)| (tab_id, gen))
-                .collect();
-            let mut updated_agy_tabs: Vec<String> = Vec::new();
-            for status in app
-                .state::<crate::pty_tauri::PtyState>()
-                .reconcile_agy_status(agy_confirmed)
-            {
-                let tab_id = status.tab_id().to_owned();
-                let sampled_cwd = agy_cwd_candidates.get(tab_id.as_str()).and_then(|gen| {
-                    sample_verified_agy_cwd(gen, captured.get(&tab_id).map(|s| &s.grid_alive))
-                });
-                sync_agy_registry_status(
-                    &state_registry,
-                    &tab_id,
-                    status.state(),
-                    sampled_cwd,
-                    now_ts,
-                );
-                updated_agy_tabs.push(tab_id);
-                let _ = app.emit("agy:status", status);
-            }
-            for (tab_id, gen) in agy_cwd_candidates {
-                if updated_agy_tabs.iter().any(|t| t == tab_id) {
-                    continue;
-                }
-                let needs_cwd =
-                    kaya_core::agents::state_registry::entry_snapshot(&state_registry, tab_id)
-                        .is_some_and(|e| e.agent_id == ANTIGRAVITY_CLI_ID && e.cwd.is_none());
-                if needs_cwd {
-                    if let Some(sampled_cwd) =
-                        sample_verified_agy_cwd(gen, captured.get(tab_id).map(|s| &s.grid_alive))
-                    {
-                        kaya_core::agents::state_registry::set_agy_cwd(
-                            &state_registry,
-                            tab_id,
-                            Some(sampled_cwd),
-                        );
-                    }
-                }
-            }
             let proofs = observations
                 .iter()
                 .filter_map(|observation| {
@@ -9692,3 +9716,7 @@ tab_b(bytes={}, query={}, reply={}, reports={:?})",
         crate::pty_tauri::delete_scrollback_impl(&tab_id).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "interaction_watch_agy_test.rs"]
+mod agy_status_tests;

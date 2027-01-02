@@ -11,6 +11,7 @@ import {
   refreshRunningAgentStatuses,
   removeRunningAgent,
   runningAgentsSummary,
+  scheduleRunningAgentStatusRefresh,
   subscribeRunningAgents,
   __resetRunningAgentsForTests,
 } from "../runningAgents";
@@ -78,6 +79,62 @@ describe("runningAgents", () => {
     expect(getRunningAgent("p2")?.state).toBe("running");
     useStore.getState().setPaneSessionId("p2", "replacement");
     expect(runningAgentsSummary().anyWaiting).toBe(false);
+  });
+
+  it("AGY 快照即使携带旧 waiting/idle 顶层 state 也归一化为 running，避免转入 idle/working 后残留等待警示", () => {
+    useStore.getState().setPaneSessionId("p1", "session-a");
+    applyAgentStatusSnapshot([
+      {
+        ...entry("p1", "antigravity-cli", "waiting"),
+        agy_status: { session_id: "session-a", generation: "g-1", revision: "1", state: "waiting" },
+      },
+    ]);
+    expect(getRunningAgent("p1")).toMatchObject({ state: "running", agyState: "waiting" });
+    expect(runningAgentsSummary()).toEqual({ count: 1, anyWaiting: true });
+
+    applyAgyStatus({ tab_id: "p1", session_id: "session-a", generation: "g-1", revision: "2", state: "idle" });
+    expect(getRunningAgent("p1")).toMatchObject({ state: "running", agyState: "idle" });
+    expect(runningAgentsSummary()).toEqual({ count: 1, anyWaiting: false });
+  });
+
+  it("scheduleRunningAgentStatusRefresh 在同微任务内合并多次调用，且 reset 会取消未触发的排队请求", async () => {
+    useStore.getState().setPaneSessionId("p1", "hosted-gui-1");
+    let resolveSnapshot!: (rows: unknown[]) => void;
+    invokeMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSnapshot = resolve;
+        }),
+    );
+
+    // 同一同步批次内多分屏热接回连续调度 3 次，阻塞门释放前只应发出 1 次快照请求。
+    scheduleRunningAgentStatusRefresh();
+    scheduleRunningAgentStatusRefresh();
+    scheduleRunningAgentStatusRefresh();
+    await Promise.resolve();
+    expect(
+      invokeMock.mock.calls.filter((c) => c[0] === "agent_status_snapshot"),
+    ).toHaveLength(1);
+
+    resolveSnapshot([
+      {
+        ...entry("p1", "antigravity-cli"),
+        agy_status: {
+          session_id: "hosted-gui-1",
+          generation: "88:1",
+          revision: "1",
+          state: "waiting",
+        },
+      },
+    ]);
+    await vi.waitFor(() => expect(getRunningAgent("p1")?.agyState).toBe("waiting"));
+
+    // reset 之后未触发的微任务不会泄漏额外 IPC。
+    invokeMock.mockClear();
+    scheduleRunningAgentStatusRefresh();
+    __resetRunningAgentsForTests();
+    await Promise.resolve();
+    expect(invokeMock).not.toHaveBeenCalled();
   });
 
   it("AGY 原生状态按 PTY 及修订归属，迟到帧和快照不能覆盖新进程或触发队列空闲", () => {

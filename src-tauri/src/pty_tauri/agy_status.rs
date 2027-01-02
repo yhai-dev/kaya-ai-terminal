@@ -240,10 +240,20 @@ impl PtyState {
         &self,
         confirmed: impl IntoIterator<Item = (&'a str, &'a str, &'a Arc<AtomicBool>)>,
     ) -> Vec<AgyStatusEvent> {
+        self.reconcile_agy_status_with(confirmed, |tab, alive| {
+            sample_owner(&self.terminal_writers, tab, alive)
+        })
+    }
+
+    pub(crate) fn reconcile_agy_status_with<'a>(
+        &self,
+        confirmed: impl IntoIterator<Item = (&'a str, &'a str, &'a Arc<AtomicBool>)>,
+        mut owner_for: impl FnMut(&str, &Arc<AtomicBool>) -> Option<InstanceIdentity>,
+    ) -> Vec<AgyStatusEvent> {
         let owners: HashMap<_, _> = confirmed
             .into_iter()
             .filter_map(|(tab, generation, alive)| {
-                let owner = sample_owner(&self.terminal_writers, tab, alive)?;
+                let owner = owner_for(tab, alive)?;
                 (owner.generation() == generation).then_some((tab, (owner, alive)))
             })
             .collect();
@@ -266,6 +276,10 @@ impl PtyState {
             .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "agy_status_test.rs"]
+mod test_support;
 
 #[cfg(test)]
 mod tests {

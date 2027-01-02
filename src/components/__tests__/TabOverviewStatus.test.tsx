@@ -150,6 +150,20 @@ it("关闭 Coding 后隐藏普通 Agent 摘要和名称，不误计为纯终端�
   expect(screen.queryAllByRole("article")).toHaveLength(0);
 });
 
+it("Tab 总览对 AGY 本轮失败展示错误语义色（data-tone=error）", async () => {
+  useStore.getState().setTerminalTabs([tab(pane("b"))]);
+  applyAgentStatusSnapshot([{
+    ...agent("b"), agent_id: "antigravity-cli", display_name: "Antigravity CLI", excerpt: "",
+    agy_status: { session_id: "sb", generation: "agb", revision: "1", state: "error" },
+  }]);
+  render(<Harness />);
+  await waitFor(() => expect(screen.getByTestId("b")).toHaveTextContent("本轮失败"));
+  const paneTone = screen.getByTestId("b").querySelector("[data-tone]");
+  expect(paneTone).toHaveAttribute("data-tone", "error");
+  const headingTone = screen.getByTestId("tab-b").querySelector(".overview-state");
+  expect(headingTone).toHaveAttribute("data-tone", "error");
+});
+
 it("原生确认、屏幕活跃与其他 PTY 不能混用，仅有等待信号没有抽屉入口", async () => {
   applyAgentStatusSnapshot([agent("a"), agent("b"), agent("c")]);
   invokeMock.mockImplementation(async cmd => cmd === "agents_observation_feed_snapshot" ? {

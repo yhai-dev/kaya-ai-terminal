@@ -695,13 +695,19 @@ export function AgentsSidebar({
                     const a = item.agent;
                     const terminalOnly = isTerminalOnlyAgent(a.agentId);
                     const observedState = a.agyState ? undefined : observedStates.get(a.paneId);
-                    const cardState = observedState
-                      ? mainStateIsWaiting(observedState)
+                    const cardState = a.agyState
+                      ? a.agyState === "waiting"
                         ? "waiting"
-                        : observedState === "idle_candidate"
+                        : a.agyState === "idle" || a.agyState === "done"
                           ? "idle"
                           : "running"
-                      : a.state;
+                      : observedState
+                        ? mainStateIsWaiting(observedState)
+                          ? "waiting"
+                          : observedState === "idle_candidate"
+                            ? "idle"
+                            : "running"
+                        : a.state;
                     return (
         <div
           key={a.paneId}
