@@ -118,6 +118,12 @@ pub enum CreditGate {
     /// Tauri 形态:emit 前经台账原子预留,超预算阻塞 dispatcher
     /// 工作线程直到前端 ACK/reset/close 归还。
     Ledger(Arc<crate::pty::parser_credit::ParserCreditLedger>, String),
+    /// 托管 PTY 可挂起形态:按代次预留信用,临时溢出挂起推进代次时旧线程静默退出且不发伪 `"eof"`。
+    SuspendableLedger {
+        ledger: Arc<crate::pty::parser_credit::ParserCreditLedger>,
+        session_id: String,
+        generation: u64,
+    },
 }
 
 /// Task 6:`run_dispatcher_gated` 的结束原因(测试与诊断用)。
@@ -193,12 +199,45 @@ where
                             }
                         }
                     }
+                    CreditGate::SuspendableLedger {
+                        ledger,
+                        session_id,
+                        generation,
+                    } => {
+                        match ledger.reserve_for_generation(
+                            session_id,
+                            *generation,
+                            chunk.len() as u64,
+                        ) {
+                            crate::pty::parser_credit::ReserveOutcome::Reserved(seq) => {
+                                Some(FrameCredit {
+                                    seq,
+                                    raw_bytes: chunk.len() as u64,
+                                })
+                            }
+                            crate::pty::parser_credit::ReserveOutcome::Closed => {
+                                return DispatchEnd::Closed;
+                            }
+                        }
+                    }
                 };
                 if on_emit(&chunk, "stdout", credit).is_err() {
                     // emit 失败:取消预留 + 关会话闸 + 唤醒等待者;仅
                     // 零内容诊断(由调用方记录),不重试。
-                    if let CreditGate::Ledger(ledger, session_id) = &gate {
-                        ledger.close_session(session_id);
+                    match &gate {
+                        CreditGate::Unlimited => {}
+                        CreditGate::Ledger(ledger, session_id) => {
+                            ledger.close_session(session_id);
+                        }
+                        CreditGate::SuspendableLedger {
+                            ledger,
+                            session_id,
+                            generation,
+                        } => {
+                            if !ledger.close_session_if_generation(session_id, *generation) {
+                                return DispatchEnd::Closed;
+                            }
+                        }
                     }
                     alive.store(false, Ordering::SeqCst);
                     return DispatchEnd::EmitFailed;
@@ -208,8 +247,20 @@ where
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 // EOF:先清会话台账(归还全部未消费信用、唤醒等待者),
                 // 再发 eof。eof 帧无数据信用;其 emit 失败无需处理。
-                if let CreditGate::Ledger(ledger, session_id) = &gate {
-                    ledger.close_session(session_id);
+                match &gate {
+                    CreditGate::Unlimited => {}
+                    CreditGate::Ledger(ledger, session_id) => {
+                        ledger.close_session(session_id);
+                    }
+                    CreditGate::SuspendableLedger {
+                        ledger,
+                        session_id,
+                        generation,
+                    } => {
+                        if !ledger.close_session_if_generation(session_id, *generation) {
+                            return DispatchEnd::Closed;
+                        }
+                    }
                 }
                 let _ = on_emit(b"", "eof", None);
                 alive.store(false, Ordering::SeqCst);

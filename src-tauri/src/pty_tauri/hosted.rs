@@ -101,7 +101,7 @@ pub(crate) mod unix_rt {
         hosted_ui::{HostedUiDispatcher, HostedUiDrainHandle, HostedUiEmitFn},
     };
     use crate::pty_host_client::{
-        conn::{HostEventCallback, DEFAULT_RPC_TIMEOUT},
+        conn::{HostDisconnectCallback, HostEventCallback, DEFAULT_RPC_TIMEOUT},
         manager::{PtyHostManager, PtyHostPaths},
         HostPtyMaster, HostPtyWriter, PtyHostArtifact, WriteDispatchFn, HOST_WRITE_CHUNK_BYTES,
     };
@@ -227,6 +227,7 @@ pub(crate) mod unix_rt {
         pub manager: Arc<PtyHostManager>,
         pub credit_sender: Arc<HostedFlowCreditSender>,
         pub connect_gate: Arc<Mutex<()>>,
+        pub reconnecting_hosts: Mutex<HashSet<HostId>>,
         pub inner: Mutex<HostedRuntimeInner>,
         teardown_done: AtomicBool,
         #[cfg(test)]
@@ -235,6 +236,29 @@ pub(crate) mod unix_rt {
         pub reconnect_dial_count: std::sync::atomic::AtomicUsize,
         #[cfg(test)]
         pub reconnect_attach_ui_count: std::sync::atomic::AtomicUsize,
+    }
+
+    pub(crate) fn log_pty_host_health(
+        level: &'static str,
+        event: &'static str,
+        host_id: &HostId,
+        pane_id: Option<&PaneId>,
+    ) {
+        let pane_pfx = pane_id.map(|p| {
+            let s = p.as_str();
+            s[..s.char_indices().nth(8).map_or(s.len(), |(i, _)| i)].to_owned()
+        });
+        let payload = serde_json::json!({
+            "event": event,
+            "host": host_id.as_str(),
+            "pane_prefix": pane_pfx,
+        });
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tauri::async_runtime::spawn(async move {
+                let _ =
+                    kaya_core::app_log::io::append_line("pty-host-health", level, payload).await;
+            });
+        }));
     }
 
     pub(crate) fn retire_credit_token(
@@ -522,7 +546,7 @@ pub(crate) mod unix_rt {
         }
     }
 
-    fn reconnect_live_host_and_reattach_ui(
+    pub(crate) fn reconnect_live_host_and_reattach_ui(
         core: &Arc<HostedRuntimeCore>,
         hid: &HostId,
     ) -> Option<Arc<crate::pty_host_client::conn::HostConn>> {
@@ -583,6 +607,7 @@ pub(crate) mod unix_rt {
         if newly_connected {
             #[cfg(test)]
             core.reconnect_dial_count.fetch_add(1, SeqCst);
+            log_pty_host_health("info", "uds_reconnected", hid, None);
             for (pid, hs) in missing_panes {
                 core.manager.unregister_pane_if_match(&pid, hid, &hs);
                 super::super::hosted_events::on_session_exited(core, hid.clone(), hs, pid);
@@ -680,12 +705,23 @@ pub(crate) mod unix_rt {
             client_version: String,
             build_router: impl FnOnce(Weak<HostedRuntimeCore>) -> HostEventCallback,
         ) -> Self {
+            Self::new_with_callbacks(paths, artifact, client_version, build_router, |_| None)
+        }
+
+        fn new_with_callbacks(
+            paths: PtyHostPaths,
+            artifact: Option<PtyHostArtifact>,
+            client_version: String,
+            build_router: impl FnOnce(Weak<HostedRuntimeCore>) -> HostEventCallback,
+            build_disconnect: impl FnOnce(Weak<HostedRuntimeCore>) -> Option<HostDisconnectCallback>,
+        ) -> Self {
             let core = Arc::new_cyclic(|weak: &Weak<HostedRuntimeCore>| {
-                let manager = Arc::new(PtyHostManager::new(
+                let manager = Arc::new(PtyHostManager::new_with_disconnect(
                     paths.clone(),
                     artifact,
                     client_version,
                     build_router(Weak::clone(weak)),
+                    build_disconnect(Weak::clone(weak)),
                 ));
                 let credit_sender = Arc::new(HostedFlowCreditSender::new(&manager));
                 HostedRuntimeCore {
@@ -693,6 +729,7 @@ pub(crate) mod unix_rt {
                     manager,
                     credit_sender,
                     connect_gate: Arc::new(Mutex::new(())),
+                    reconnecting_hosts: Mutex::new(HashSet::new()),
                     inner: Mutex::new(HostedRuntimeInner::default()),
                     teardown_done: AtomicBool::new(false),
                     #[cfg(test)]
@@ -705,16 +742,73 @@ pub(crate) mod unix_rt {
             });
             Self { core: Some(core) }
         }
+
         pub(crate) fn new_enabled(
             paths: PtyHostPaths,
             artifact: Option<PtyHostArtifact>,
             ver: String,
         ) -> Self {
-            Self::new_with_event_router(
+            Self::new_with_callbacks(
                 paths,
                 artifact,
                 ver,
                 super::super::hosted_events::build_event_router,
+                |weak| {
+                    Some(Arc::new(move |hid: HostId| {
+                        let Some(core) = weak.upgrade() else { return };
+                        if !core.reconnecting_hosts.lock().insert(hid.clone()) {
+                            return;
+                        }
+                        drop(core);
+                        let (w, h2) = (Weak::clone(&weak), hid.clone());
+                        let spawned = std::thread::Builder::new()
+                            .name("pty-host-reconn".into())
+                            .spawn(move || {
+                                struct Guard(Weak<HostedRuntimeCore>, HostId);
+                                impl Drop for Guard {
+                                    fn drop(&mut self) {
+                                        if let Some(c) = self.0.upgrade() {
+                                            c.reconnecting_hosts.lock().remove(&self.1);
+                                        }
+                                    }
+                                }
+                                let _g = Guard(Weak::clone(&w), h2.clone());
+                                for (i, ms) in [25u64, 80, 200].into_iter().enumerate() {
+                                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                                    let Some(c) = w.upgrade() else { return };
+                                    let should_dial = {
+                                        let g = c.inner.lock();
+                                        !g.is_stopping()
+                                            && !g.cleared_hosts.contains(&h2)
+                                            && g.panes.values().any(|p| {
+                                                p.host_id == h2
+                                                    && p.alive.load(SeqCst)
+                                                    && !p.attaching_ui
+                                            })
+                                    };
+                                    if !should_dial {
+                                        return;
+                                    }
+                                    if i == 0 {
+                                        log_pty_host_health(
+                                            "warn",
+                                            "uds_unexpected_disconnect",
+                                            &h2,
+                                            None,
+                                        );
+                                    }
+                                    if reconnect_live_host_and_reattach_ui(&c, &h2).is_some() {
+                                        return;
+                                    }
+                                }
+                            });
+                        if spawned.is_err() {
+                            if let Some(c) = weak.upgrade() {
+                                c.reconnecting_hosts.lock().remove(&hid);
+                            }
+                        }
+                    }))
+                },
             )
         }
         pub(crate) fn is_enabled(&self) -> bool {

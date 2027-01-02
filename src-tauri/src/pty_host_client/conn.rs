@@ -28,6 +28,7 @@ pub(crate) const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[allow(dead_code)]
 pub(crate) type HostEventCallback = Arc<dyn Fn(HostId, HostEvent) + Send + Sync>;
+pub(crate) type HostDisconnectCallback = Arc<dyn Fn(HostId) + Send + Sync>;
 
 #[allow(dead_code)]
 pub(crate) struct ClientRegLock(File);
@@ -159,6 +160,7 @@ pub(crate) struct HostConn {
     pub initial_sessions: Vec<SessionSummary>,
     rpc: Mutex<RpcPipe>,
     alive: Arc<AtomicBool>,
+    explicit_close: Arc<AtomicBool>,
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -174,6 +176,31 @@ impl HostConn {
         expected_sha256: Option<&str>,
         client_version: &str,
         on_event: HostEventCallback,
+    ) -> Result<Arc<Self>, HostErrorCode> {
+        Self::connect_with_disconnect(
+            socket_path,
+            token_path,
+            expected_host_id,
+            expected_pid,
+            expected_started_at,
+            expected_sha256,
+            client_version,
+            on_event,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn connect_with_disconnect(
+        socket_path: &Path,
+        token_path: &Path,
+        expected_host_id: &HostId,
+        expected_pid: Option<u32>,
+        expected_started_at: Option<u64>,
+        expected_sha256: Option<&str>,
+        client_version: &str,
+        on_event: HostEventCallback,
+        on_disconnect: Option<HostDisconnectCallback>,
     ) -> Result<Arc<Self>, HostErrorCode> {
         verify_socket_path(socket_path)?;
         let token = read_token_file_0600(token_path)?;
@@ -231,7 +258,13 @@ impl HostConn {
         let (resp_tx, resp_rx) = mpsc::channel();
         let (ev_tx, ev_rx) = mpsc::channel::<HostEvent>();
         let alive = Arc::new(AtomicBool::new(true));
-        let (e_hid, r_alive) = (host_id.clone(), Arc::clone(&alive));
+        let explicit_close = Arc::new(AtomicBool::new(false));
+        let (e_hid, d_hid, r_alive, r_explicit) = (
+            host_id.clone(),
+            host_id.clone(),
+            Arc::clone(&alive),
+            Arc::clone(&explicit_close),
+        );
         let ev_worker = thread::Builder::new()
             .name("pty-host-cli-ev".into())
             .spawn(move || {
@@ -274,6 +307,11 @@ impl HostConn {
                     let _ = resp_tx.send(Err(err));
                     break;
                 }
+                if !r_explicit.load(SeqCst) {
+                    if let Some(cb) = on_disconnect {
+                        cb(d_hid);
+                    }
+                }
             }) {
             Ok(h) => h,
             Err(_) => {
@@ -294,6 +332,7 @@ impl HostConn {
                 resp_rx,
             }),
             alive,
+            explicit_close,
             workers: Mutex::new(vec![reader, ev_worker]),
         }))
     }
@@ -353,6 +392,7 @@ impl HostConn {
     }
 
     pub(crate) fn close_client(&self) {
+        self.explicit_close.store(true, SeqCst);
         {
             let pipe = self.rpc.lock();
             if self.alive.load(SeqCst) && pipe.resp_rx.try_recv().is_err() {
@@ -370,6 +410,7 @@ impl HostConn {
 
 impl Drop for HostConn {
     fn drop(&mut self) {
+        self.explicit_close.store(true, SeqCst);
         {
             let pipe = self.rpc.lock();
             self.kill_pipe(&pipe);

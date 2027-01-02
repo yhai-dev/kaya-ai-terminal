@@ -1978,4 +1978,258 @@ mod unix_tests {
         assert!(wait_until(Duration::from_secs(5), || srv_ui.is_finished()));
         srv_ui.join();
     }
+
+    #[test]
+    fn unexpected_uds_disconnect_proactively_reconnects_and_resize_heals_off_rpc_lock() {
+        use kaya_pty_protocol::SessionSummary;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sha = "9".repeat(64);
+        let hid = HostId::parse("h-proact").unwrap();
+        let paths = PtyHostPaths {
+            control_dir: tmp.path().join("ctrl-proact"),
+            runtime_dir: tmp.path().join("rt-proact"),
+            terminal_dir: tmp.path().join("term-proact"),
+        };
+        ensure_dir_0700(&paths.control_dir).unwrap();
+        ensure_dir_0700(&paths.runtime_dir).unwrap();
+        ensure_dir_0700(&paths.terminal_dir).unwrap();
+        let tok = token_file_path(&paths.control_dir, &hid);
+        std::fs::write(&tok, "b".repeat(64)).unwrap();
+        std::fs::set_permissions(&tok, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let sock = socket_path_for(&paths.runtime_dir, &hid).unwrap();
+        let lis = UnixListener::bind(&sock).unwrap();
+        lis.set_nonblocking(true).unwrap();
+        let pid = std::process::id();
+        let started_at = kaya_pty_host::vt_state::process_started_at(pid as i32).max(1);
+        {
+            let _lk = ClientRegLock::acquire(&paths.control_dir).unwrap();
+            write_manifest_atomic(
+                &paths.control_dir,
+                &RegistryManifest {
+                    schema_version: 1,
+                    hosts: vec![HostRecord {
+                        host_id: hid.clone(),
+                        protocol_version: PTY_HOST_PROTOCOL_VERSION,
+                        binary_version: "1.2.0".into(),
+                        binary_sha256: sha.clone(),
+                        pid,
+                        started_at,
+                        socket_path: sock.to_string_lossy().into_owned(),
+                        token_file: tok.to_string_lossy().into_owned(),
+                        role: HostRole::Primary,
+                    }],
+                },
+            )
+            .unwrap();
+        }
+
+        let (drop_conn1_tx, drop_conn1_rx) = mpsc::channel::<()>();
+        let stop_srv = Arc::new(AtomicBool::new(false));
+        let resize_seen = Arc::new(Mutex::new(Vec::<(u16, u16)>::new()));
+        let (st_s, rs_s, hid_s, sha_s) = (
+            Arc::clone(&stop_srv),
+            Arc::clone(&resize_seen),
+            hid.clone(),
+            sha.clone(),
+        );
+        let srv = std::thread::spawn(move || {
+            let mut conn_idx = 0usize;
+            let mut active_hs: Option<HostSessionId> = None;
+            let dl = Instant::now() + Duration::from_secs(15);
+            while !st_s.load(SeqCst) && Instant::now() < dl {
+                let Ok((stream, _)) = lis.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                conn_idx += 1;
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+                while !st_s.load(SeqCst) {
+                    if conn_idx == 1 && drop_conn1_rx.try_recv().is_ok() {
+                        // Unexpected server-side UDS disconnect (no DetachClient, zero client WriteInput)!
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        break;
+                    }
+                    let frame = match recv_frame_with_fd(&stream) {
+                        Ok(Some(f)) => f,
+                        Err(HostErrorCode::Timeout) => continue,
+                        _ => break,
+                    };
+                    let Ok(req) = serde_json::from_slice::<ControlRequest>(&frame.payload) else {
+                        break;
+                    };
+                    match req {
+                        ControlRequest::Hello { .. } => {
+                            let sessions = active_hs
+                                .iter()
+                                .map(|hs| SessionSummary {
+                                    pane_id: PaneId::parse("pane-proact-1").unwrap(),
+                                    host_session_id: hs.clone(),
+                                    shell_pid: Some(7777),
+                                    alive: true,
+                                    cols: 80,
+                                    rows: 24,
+                                    has_alt_screen: false,
+                                })
+                                .collect();
+                            let r = ControlResponse::HelloAck {
+                                protocol_version: PTY_HOST_PROTOCOL_VERSION,
+                                host_id: hid_s.clone(),
+                                binary_version: "1.2.0".into(),
+                                binary_sha256: sha_s.clone(),
+                                role: HostRole::Primary,
+                                sessions,
+                            };
+                            if send_frame(
+                                &stream,
+                                FrameKind::ControlResp,
+                                &serde_json::to_vec(&r).unwrap(),
+                            )
+                            .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        ControlRequest::CreateSession {
+                            host_session_id, ..
+                        } => {
+                            let hs = host_session_id.unwrap();
+                            active_hs = Some(hs.clone());
+                            let r = ControlResponse::CreateSessionAck {
+                                host_session_id: hs,
+                                shell_pid: Some(7777),
+                                offset: ScrollbackOffset::default(),
+                            };
+                            let _ = send_frame(
+                                &stream,
+                                FrameKind::ControlResp,
+                                &serde_json::to_vec(&r).unwrap(),
+                            );
+                        }
+                        ControlRequest::AttachUi {
+                            host_session_id, ..
+                        } => {
+                            let seq = (conn_idx as u64) * 10;
+                            let snap = format!("SNAP_CONN_{conn_idx}\r\n").into_bytes();
+                            let r = ControlResponse::AttachUiAck {
+                                host_session_id: host_session_id.clone(),
+                                snapshot_seq: seq,
+                                primary_scrollback_tail: vec![],
+                                vt_state_snapshot: snap,
+                                agy_status: None,
+                            };
+                            let _ = send_frame(
+                                &stream,
+                                FrameKind::ControlResp,
+                                &serde_json::to_vec(&r).unwrap(),
+                            );
+                            if conn_idx >= 2 {
+                                let ev = HostEvent::OutputChunk {
+                                    host_session_id,
+                                    host_seq: seq + 1,
+                                    data: format!("LIVE_AFTER_RECONN_{conn_idx}\r\n").into_bytes(),
+                                    offset: ScrollbackOffset::default(),
+                                };
+                                let _ = send_frame(
+                                    &stream,
+                                    FrameKind::HostEvent,
+                                    &serde_json::to_vec(&ev).unwrap(),
+                                );
+                            }
+                        }
+                        ControlRequest::Resize { cols, rows, .. } => {
+                            rs_s.lock().unwrap().push((cols, rows));
+                            let _ = send_frame(
+                                &stream,
+                                FrameKind::ControlResp,
+                                &serde_json::to_vec(&ControlResponse::Ok).unwrap(),
+                            );
+                        }
+                        ControlRequest::DetachClient => {
+                            let _ = send_frame(
+                                &stream,
+                                FrameKind::ControlResp,
+                                &serde_json::to_vec(&ControlResponse::Ok).unwrap(),
+                            );
+                            break;
+                        }
+                        _ => {
+                            let _ = send_frame(
+                                &stream,
+                                FrameKind::ControlResp,
+                                &serde_json::to_vec(&ControlResponse::Ok).unwrap(),
+                            );
+                        }
+                    }
+                }
+            }
+        });
+
+        let rt = HostedRuntime::new_enabled(
+            paths,
+            Some(PtyHostArtifact {
+                source_path: PathBuf::from("/unused"),
+                sha256: sha,
+                version: "1.2.0".into(),
+            }),
+            "1.2.0".into(),
+        );
+        let core = Arc::clone(rt.core.as_ref().unwrap());
+        let ledger = Arc::new(ParserCreditLedger::default());
+        let snaps = LiveAttachSnapshotStore::new();
+        let (evs, emit) = collector();
+        let out = match rt.try_create_or_attach_hosted(
+            sh_params("pane-proact-1", false),
+            ledger,
+            emit,
+            &snaps,
+        ) {
+            HostedCreateOutcome::Attached(o) => o,
+            _ => panic!("initial create failed"),
+        };
+        let gui_sid = out.gui_session_id;
+        let fresh = out.fresh_entry.unwrap();
+
+        // 1. Trigger unexpected server-side UDS disconnect WITHOUT any client WriteInput / Resize:
+        //    proactive disconnect hook MUST auto-reconnect and reattach UI!
+        let _ = drop_conn1_tx.send(());
+        assert!(
+            wait_until(Duration::from_secs(4), || {
+                let s = stdout_joined(&evs, &gui_sid);
+                s.contains("SNAP_CONN_2") && s.contains("LIVE_AFTER_RECONN_2")
+            }),
+            "unexpected UDS disconnect must proactively reconnect and reattach UI without user input"
+        );
+        assert_eq!(core.reconnect_dial_count.load(SeqCst), 1);
+        assert_eq!(core.reconnect_attach_ui_count.load(SeqCst), 1);
+
+        // 2. Intentional close_client() (explicit_close == true) MUST NOT trigger proactive reconnect,
+        //    AND resize_hosted_pane MUST drop ui_rpc_lock before reconnecting so it succeeds without deadlock!
+        core.manager.conn_for_host(&hid).unwrap().close_client();
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(
+            core.reconnect_dial_count.load(SeqCst),
+            1,
+            "explicit close_client() must not trigger background reconnect"
+        );
+        assert_eq!(rt.resize_hosted_pane(&gui_sid, 132, 43), Ok(true));
+        assert_eq!(*resize_seen.lock().unwrap(), vec![(132, 43)]);
+        let sz = fresh.master.get_size().unwrap();
+        assert_eq!((sz.cols, sz.rows), (132, 43));
+        assert_eq!(core.reconnect_dial_count.load(SeqCst), 2);
+        assert_eq!(core.reconnect_attach_ui_count.load(SeqCst), 2);
+
+        // 3. Cleared host MUST fail closed on resize_hosted_pane with Err("pty_host_disconnected").
+        core.manager.conn_for_host(&hid).unwrap().close_client();
+        core.inner.lock().cleared_hosts.push_front(hid.clone());
+        assert_eq!(
+            rt.resize_hosted_pane(&gui_sid, 100, 30),
+            Err("pty_host_disconnected".into())
+        );
+
+        drop((fresh, core, rt));
+        stop_srv.store(true, SeqCst);
+        let _ = srv.join();
+    }
 }
