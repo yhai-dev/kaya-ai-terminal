@@ -228,6 +228,49 @@ impl VtState {
         }
     }
 
+    pub fn sync_screen_chunk(
+        &mut self,
+        hs_id: &HostSessionId,
+        uid: u64,
+        rebind: Option<EventSink>,
+        offset: ScrollbackOffset,
+    ) -> Option<(u64, HostEvent)> {
+        let active_id = match (self.ui.as_ref().map(|u| u.id), rebind) {
+            (Some(cur), None) if cur == uid => cur,
+            (None, Some(sink)) if self.next_ui_id == uid.saturating_add(1) => {
+                let id = self.next_ui_id;
+                self.next_ui_id += 1;
+                self.ui = Some(UiSlot { id, sink });
+                id
+            }
+            _ => return None,
+        };
+        let data = catch_unwind(AssertUnwindSafe(|| {
+            let s = self.parser.screen();
+            let mut v = s.state_formatted();
+            let p: &[u8] = if s.alternate_screen() {
+                b"\x1b[?1049h"
+            } else {
+                b"\x1b[?1049l"
+            };
+            v.splice(0..0, p.iter().copied());
+            v
+        }))
+        .unwrap_or_else(|_| {
+            self.reset_parser();
+            b"\x1b[?1049l\x1b[2J\x1b[H".to_vec()
+        });
+        self.host_seq += 1;
+        self.detached_ring.clear();
+        let ev = HostEvent::OutputChunk {
+            host_session_id: hs_id.clone(),
+            host_seq: self.host_seq,
+            data,
+            offset,
+        };
+        Some((active_id, ev))
+    }
+
     pub fn take_ui_sink(&mut self) -> Option<EventSink> {
         self.ui.take().map(|u| u.sink)
     }

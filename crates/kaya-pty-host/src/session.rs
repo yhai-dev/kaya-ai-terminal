@@ -179,6 +179,16 @@ impl HostSession {
         rows: u16,
         sink: EventSink,
     ) -> Result<(u64, UiAttachSnapshot), HostErrorCode> {
+        self.attach_ui_with_hook(cols, rows, sink, |_, _| {})
+    }
+
+    pub fn attach_ui_with_hook(
+        &self,
+        cols: u16,
+        rows: u16,
+        sink: EventSink,
+        on_attached: impl FnOnce(u64, u64),
+    ) -> Result<(u64, UiAttachSnapshot), HostErrorCode> {
         let master = self.master.lock();
         let mut vt = self.vt.lock();
         if !self.is_alive() {
@@ -192,11 +202,33 @@ impl HostSession {
                 return Err(e);
             }
         }
+        on_attached(ui_id, snap.snapshot_seq);
         Ok((ui_id, snap))
     }
 
     pub fn detach_ui(&self, ui_id: u64) {
         self.vt.lock().detach_ui(ui_id);
+    }
+
+    pub fn sync_ui_screen(
+        &self,
+        uid: u64,
+        rebind: Option<EventSink>,
+        guard: impl FnOnce() -> bool,
+        enqueue: impl FnOnce(u64, HostEvent) -> bool,
+    ) -> Option<bool> {
+        let off = self.scrollback.lock().0.offset();
+        let mut vt = self.vt.lock();
+        if !self.is_alive() || !guard() {
+            return None;
+        }
+        let did_rebind = rebind.is_some();
+        let (id, ev) = vt.sync_screen_chunk(&self.host_session_id, uid, rebind, off)?;
+        let sent = enqueue(id, ev);
+        if !sent && did_rebind {
+            vt.detach_ui(id);
+        }
+        Some(sent)
     }
 
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), HostErrorCode> {

@@ -5,7 +5,10 @@ use crate::ipc::{
 };
 use crate::registry::{read_host_role, write_token_file, RegistryLock};
 pub use crate::server_dispatch::HostServerConfig;
-use crate::server_dispatch::{dispatch_request, err_resp, send_resp, ServerState, SessionTable};
+use crate::server_dispatch::{
+    after_writer_event, dispatch_request_with_gates, err_resp, send_resp, ConnGateMap, ConnUiGate,
+    ServerState, SessionTable,
+};
 use crate::vt_state::process_started_at;
 use kaya_pty_protocol::{
     socket_path_for, token_file_path, ControlRequest as Req, ControlResponse as Resp, FrameKind,
@@ -28,7 +31,12 @@ use std::time::{Duration, Instant};
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_SLICE: Duration = Duration::from_millis(200);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-const EVENT_QUEUE_CAP: usize = 256;
+const EVENT_QUEUE_CAP: usize = 1024;
+
+#[cfg(test)]
+pub(crate) static TEST_WRITE_TIMEOUT_BY_HOST: std::sync::LazyLock<
+    Mutex<HashMap<HostId, Duration>>,
+> = std::sync::LazyLock::new(Default::default);
 
 pub struct HostServerHandle {
     pub host_id: HostId,
@@ -285,16 +293,27 @@ fn recv_hello(stream: &UnixStream, shutdown: &AtomicBool) -> Result<Req, ErrCode
 }
 
 fn handle_connection(stream: UnixStream, state: Arc<ServerState>, _guard: ClientGuard) {
+    #[cfg(test)]
+    let w_timeout = TEST_WRITE_TIMEOUT_BY_HOST
+        .lock()
+        .get(&state.cfg.host_id)
+        .copied()
+        .unwrap_or(WRITE_TIMEOUT);
+    #[cfg(not(test))]
+    let w_timeout = WRITE_TIMEOUT;
     if stream.set_nonblocking(false).is_err()
         || verify_peer_uid(&stream).is_err()
         || stream.set_read_timeout(Some(READ_SLICE)).is_err()
-        || stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err()
+        || stream.set_write_timeout(Some(w_timeout)).is_err()
     {
         return;
     }
     let Ok(w_stream) = stream.try_clone() else {
         return;
     };
+    if w_stream.set_write_timeout(Some(w_timeout)).is_err() {
+        return;
+    }
     let wl = Arc::new(Mutex::new(w_stream));
     let send_e = |c, m| {
         let _ = send_resp(&wl, &err_resp(c, m), None);
@@ -343,23 +362,47 @@ fn handle_connection(stream: UnixStream, state: Arc<ServerState>, _guard: Client
     }
 
     let (ev_tx, ev_rx) = mpsc::sync_channel::<HostEvent>(EVENT_QUEUE_CAP);
+    let conn_gates: Arc<ConnGateMap> = Arc::new(Mutex::new(HashMap::new()));
+    let conn_closed = Arc::new(AtomicBool::new(false));
     let conn_id = state.next_conn_id.fetch_add(1, SeqCst) + 1;
     state.clients.lock().insert(conn_id, ev_tx.clone());
-    let w_lock = Arc::clone(&wl);
-    let writer = thread::Builder::new()
+    let (w_lock, w_gates, w_tx, w_closed) = (
+        Arc::clone(&wl),
+        Arc::clone(&conn_gates),
+        ev_tx.clone(),
+        Arc::clone(&conn_closed),
+    );
+    let Ok(writer) = thread::Builder::new()
         .name("pty-host-writer".into())
         .spawn(move || {
             while let Ok(ev) = ev_rx.recv() {
-                if let Ok(p) = serde_json::to_vec(&ev) {
-                    if send_frame_with_fd(&w_lock.lock(), FrameKind::HostEvent, &p, None).is_err() {
+                if w_closed.load(SeqCst) {
+                    break;
+                }
+                if !matches!(ev, HostEvent::Unknown) {
+                    let ok = serde_json::to_vec(&ev).is_ok_and(|p| {
+                        let w = w_lock.lock();
+                        send_frame_with_fd(&w, FrameKind::HostEvent, &p, None)
+                            .or_else(|e| {
+                                let _ = w.shutdown(std::net::Shutdown::Both);
+                                Err(e)
+                            })
+                            .is_ok()
+                    });
+                    if !ok {
                         break;
                     }
                 }
+                after_writer_event(&w_gates, &w_tx, &ev);
             }
         })
-        .ok();
+    else {
+        state.clients.lock().remove(&conn_id);
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return;
+    };
 
-    let mut attached: HashMap<HostSessionId, u64> = HashMap::new();
+    let mut attached: HashMap<HostSessionId, Arc<ConnUiGate>> = HashMap::new();
     while !state.shutdown.load(SeqCst) {
         let f = match recv_frame_with_fd(&stream) {
             Ok(Some(f)) => f,
@@ -376,19 +419,22 @@ fn handle_connection(stream: UnixStream, state: Arc<ServerState>, _guard: Client
             }
             continue;
         };
-        if !dispatch_request(&state, &wl, &mut attached, &ev_tx, req) {
+        if !dispatch_request_with_gates(&state, &wl, &mut attached, Some(&conn_gates), &ev_tx, req)
+        {
             break;
         }
     }
 
+    conn_closed.store(true, SeqCst);
     state.clients.lock().remove(&conn_id);
-    for (hs_id, ui_id) in attached {
+    conn_gates.lock().clear();
+    for (hs_id, gate) in attached {
+        gate.detached.store(true, SeqCst);
         if let Ok(s) = state.by_id(&hs_id) {
-            s.detach_ui(ui_id);
+            s.detach_ui(gate.ui_id.load(SeqCst));
         }
     }
+    let _ = ev_tx.try_send(HostEvent::Unknown);
     drop(ev_tx);
-    if let Some(h) = writer {
-        let _ = h.join();
-    }
+    let _ = writer.join();
 }
