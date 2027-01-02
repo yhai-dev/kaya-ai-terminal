@@ -1,0 +1,4 @@
+# Shared contract, IPC protocol, and Tauri capability directory prefixes.
+# Touching these paths routes PRs directly to tier=heavy on open and enforces Gate 4b contract-spine review.
+crates/kaya-pty-protocol/
+src-tauri/capabilities/
