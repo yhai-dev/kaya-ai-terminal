@@ -1076,7 +1076,13 @@ pub(crate) fn native_direct_env_from_iter<I: IntoIterator<Item = (OsString, OsSt
     Ok(env)
 }
 
-fn check_no_domain_overlap(state: &NativeLaunchState, domain: &Path) -> Result<(), RuntimeError> {
+/// 核验工作区根与隔离域目录关系：`allow_ancestor_workspace == true` 时单向放行 `$HOME` 祖先目录，仅拒绝落入域内。
+pub fn check_no_domain_overlap_for_roots(
+    writable_roots: &[PathBuf],
+    read_only_root: Option<&Path>,
+    domain: &Path,
+    allow_ancestor_workspace: bool,
+) -> Result<(), RuntimeError> {
     let norm = |p: &Path| {
         let (mut cur, mut tail) = (p, Vec::new());
         let res = loop {
@@ -1098,11 +1104,19 @@ fn check_no_domain_overlap(state: &NativeLaunchState, domain: &Path) -> Result<(
     let nd = norm(domain);
     let hit = |r: &Path| {
         let nr = norm(r);
-        nr.starts_with(&nd) || nd.starts_with(&nr)
+        nr.starts_with(&nd) || (!allow_ancestor_workspace && nd.starts_with(&nr))
     };
-    let clash = state.authorized_writable_roots.iter().any(|r| hit(r))
-        || state.read_only_workspace_root.as_deref().is_some_and(hit);
+    let clash = writable_roots.iter().any(|r| hit(r)) || read_only_root.is_some_and(hit);
     (!clash).then_some(()).ok_or(RuntimeError::PermissionDenied)
+}
+
+fn check_no_domain_overlap(state: &NativeLaunchState, domain: &Path) -> Result<(), RuntimeError> {
+    check_no_domain_overlap_for_roots(
+        &state.authorized_writable_roots,
+        state.read_only_workspace_root.as_deref(),
+        domain,
+        false,
+    )
 }
 
 #[derive(Clone)]
