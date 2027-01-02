@@ -291,7 +291,7 @@ pub(crate) fn finish_ui_install_epoch(
         }
     }
     if code == 0 {
-        let (err, dropped_drain) = {
+        let (err, dropped_drain, ghost_susp) = {
             let mut g = core.inner.lock();
             let stopping = g.is_stopped_or_stale(start_epoch);
             let own = !stopping
@@ -301,19 +301,28 @@ pub(crate) fn finish_ui_install_epoch(
                         && p.ui.as_ref().is_some_and(|u| u.gui_session_id == sid)
                 }) || (!g.panes.contains_key(&a.pane_id) && g.draining.contains_key(&sid)));
             if own && gate.activate() {
-                (None, None)
+                (None, None, None)
             } else {
                 gate.cancel();
                 let d = g.draining.remove(&sid);
+                let su = g
+                    .suspended_ui
+                    .get(&a.pane_id)
+                    .is_some_and(|s| s.gui_session_id == sid)
+                    .then(|| g.take_suspended(core, &a.pane_id))
+                    .flatten();
                 let msg = if stopping {
                     "pty_host_shutting_down"
                 } else {
                     "pty_host_attach_superseded"
                 };
-                (Some(msg), d)
+                (Some(msg), d, su)
             }
         };
         drop(dropped_drain);
+        if let Some(su) = ghost_susp {
+            su.ledger.close_session(&su.gui_session_id);
+        }
         if let Some(msg) = err {
             if let Some(id) = snap_id.as_deref() {
                 snaps.discard(id);

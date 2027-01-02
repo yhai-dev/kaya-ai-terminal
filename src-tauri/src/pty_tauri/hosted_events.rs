@@ -123,23 +123,28 @@ mod unix_events {
                 p.ui_gen = p.ui_gen.wrapping_add(1);
                 let (gen, lock) = (p.ui_gen, Arc::clone(&p.ui_rpc_lock));
                 if let Some(u) = taken {
-                    let (gui_sid, ledger, emit_fn) = u.detach_preserving_ledger_seq();
-                    g.gui_to_pane.remove(&gui_sid);
-                    let prev = g.put_suspended(
-                        core,
-                        pid.clone(),
-                        SuspendedUiState {
-                            gui_session_id: gui_sid.clone(),
-                            host_id: host_id.clone(),
-                            host_session_id: hs.clone(),
-                            ledger,
-                            emit_fn,
-                            suspended_at: std::time::Instant::now(),
-                            healing: false,
-                        },
-                    );
-                    stale_susp = prev.filter(|old| old.gui_session_id != gui_sid);
-                    overflow = Some((token, pid, gen, lock));
+                    if u.is_active() {
+                        let (gui_sid, ledger, emit_fn) = u.detach_preserving_ledger_seq();
+                        g.gui_to_pane.remove(&gui_sid);
+                        let prev = g.put_suspended(
+                            core,
+                            pid.clone(),
+                            SuspendedUiState {
+                                gui_session_id: gui_sid.clone(),
+                                host_id: host_id.clone(),
+                                host_session_id: hs.clone(),
+                                ledger,
+                                emit_fn,
+                                suspended_at: std::time::Instant::now(),
+                                healing: false,
+                            },
+                        );
+                        stale_susp = prev.filter(|old| old.gui_session_id != gui_sid);
+                        overflow = Some((None, token, pid, gen, lock));
+                    } else {
+                        g.gui_to_pane.remove(&u.gui_session_id);
+                        overflow = Some((Some(u), token, pid, gen, lock));
+                    }
                 }
             }
             hist
@@ -157,8 +162,12 @@ mod unix_events {
         if let Some(old) = stale_susp {
             old.ledger.close_session(&old.gui_session_id);
         }
-        if let Some((token, pid, gen, rpc_lock)) = overflow {
-            log_pty_host_health("warn", "ui_overflow_suspended", &host_id, Some(&pid));
+        if let Some((unactivated_ui, token, pid, gen, rpc_lock)) = overflow {
+            if let Some(u) = unactivated_ui {
+                u.detach();
+            } else {
+                log_pty_host_health("warn", "ui_overflow_suspended", &host_id, Some(&pid));
+            }
             retire_credit_token(core, token, &host_id, &hs);
             spawn_serialized_overflow_detach(Weak::clone(weak), pid, host_id, hs, gen, rpc_lock);
         }

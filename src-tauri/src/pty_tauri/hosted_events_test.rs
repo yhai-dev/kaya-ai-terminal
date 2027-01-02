@@ -1260,12 +1260,34 @@ mod unix_tests {
                 }
             }
             assert!(core.inner.lock().suspended_ui.contains_key(&pid));
+            assert_eq!(
+                rt.pane_gui_state(name),
+                HostedPaneGuiState::LiveGui(sid.clone()),
+                "suspended pane must continue reporting LiveGui(gui_sid)"
+            );
+            let snap = ledger.snapshot();
+            let sess = snap
+                .sessions
+                .get(&sid)
+                .expect("suspended pane must preserve ledger session registration");
+            assert_eq!(sess.outstanding_frames, 0);
+            assert_eq!(sess.outstanding_bytes, 0);
+            assert!(
+                !events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.session_id == sid && e.kind == "eof"),
+                "overflow suspension must emit zero bogus eof"
+            );
             (pid, hs, sid, out.fresh_entry.unwrap())
         };
 
         let (pa, hsa, sida, fa) = create_and_suspend("pane-susp-a");
-        let (pb, _hsb, sidb, fb) = create_and_suspend("pane-susp-b");
+        let (pb, hsb, sidb, fb) = create_and_suspend("pane-susp-b");
         let (pc, _hsc, sidc, fc) = create_and_suspend("pane-susp-c");
+        let (pd, _hsd, sidd, fd) = create_and_suspend("pane-susp-d");
+        assert_eq!(core.suspended_count.load(SeqCst), 4);
 
         // A: Real SessionExited while suspended -> emits eof off-lock and closes ledger session!
         handle_host_event(
@@ -1277,6 +1299,7 @@ mod unix_tests {
                 exit_code: Some(0),
             },
         );
+        assert_eq!(core.suspended_count.load(SeqCst), 3);
         assert!(!core.inner.lock().suspended_ui.contains_key(&pa));
         assert!(!ledger.snapshot().sessions.contains_key(&sida));
         assert!(events
@@ -1290,6 +1313,7 @@ mod unix_tests {
             rt.detach_ui_by_gui_session_id(&sidb, &snaps).as_deref(),
             Some("pane-susp-b")
         );
+        assert_eq!(core.suspended_count.load(SeqCst), 2);
         assert!(!core.inner.lock().suspended_ui.contains_key(&pb));
         assert!(!ledger.snapshot().sessions.contains_key(&sidb));
         assert_eq!(
@@ -1302,14 +1326,164 @@ mod unix_tests {
             .iter()
             .any(|e| e.session_id == sidb && e.kind == "eof"));
 
-        // C: Explicit close_hosted_with_mode(GuiOnly) while suspended -> Gone, ledger closed!
+        // [B1] Unactivated staged UI overflowing in finish_ui_install's unlocked sync_history
+        // window MUST NOT leave a phantom SuspendedUiState or leak suspended_count/ledger!
+        {
+            use crate::pty_tauri::hosted_reattach::{
+                finish_ui_install, reset_pre_ui, UiInstallArgs,
+            };
+            let (rpc_lock, handles, gen_b) = {
+                let mut g = core.inner.lock();
+                let p = g.panes.get_mut(&pb).unwrap();
+                let _ = reset_pre_ui(p, true);
+                (
+                    Arc::clone(&p.ui_rpc_lock),
+                    (
+                        p.master.clone(),
+                        Arc::clone(&p.history_entry),
+                        Arc::clone(&p.history_seq),
+                        Arc::clone(&p.agy_display),
+                    ),
+                    p.ui_gen,
+                )
+            };
+            let hist_arc = Arc::clone(&handles.1);
+            let hist_barrier = hist_arc.lock().unwrap();
+            let staged_ui = HostedUiDispatcher::spawn_staged_with_bound(
+                "gui-staged-phantom".into(),
+                500,
+                1,
+                Arc::clone(&ledger),
+                Arc::clone(&emit),
+            )
+            .unwrap();
+            assert!(staged_ui.push_initial_bytes(b"FILL_SOLE_SLOT".to_vec()));
+            let conn = core.manager.conn_for_host(&host_id).unwrap();
+            let (c_inst, pb_inst, hid_inst, hsb_inst, em_inst) = (
+                Arc::clone(&core),
+                pb.clone(),
+                host_id.clone(),
+                hsb.clone(),
+                Arc::clone(&emit),
+            );
+            let snaps_inst = LiveAttachSnapshotStore::new();
+            let inst_jh = std::thread::spawn(move || {
+                let _g = rpc_lock.lock();
+                finish_ui_install(
+                    &c_inst,
+                    &snaps_inst,
+                    UiInstallArgs {
+                        pane_id: pb_inst,
+                        host_id: hid_inst,
+                        host_session_id: hsb_inst,
+                        expected_gen: gen_b,
+                        snapshot_seq: 500,
+                        size: (80, 24),
+                        reattached: true,
+                        snap_bytes: b"SNAP".to_vec(),
+                        vt_snap: b"SNAP".to_vec(),
+                        agy_status: None,
+                        handles,
+                        fresh_entry: None,
+                        previous_gui_session_id: None,
+                        ui: staged_ui,
+                        emit_fn: em_inst,
+                        conn,
+                    },
+                )
+            });
+            assert!(wait_until(Duration::from_secs(3), || {
+                let g = core.inner.lock();
+                let p = g.panes.get(&pb).unwrap();
+                !p.attaching_ui && p.ui.is_some()
+            }));
+            let (wk_ovf, hid_ovf, hsb_ovf) = (weak_core.clone(), host_id.clone(), hsb.clone());
+            let ovf_jh = std::thread::spawn(move || {
+                handle_host_event(
+                    &wk_ovf,
+                    hid_ovf,
+                    HostEvent::OutputChunk {
+                        host_session_id: hsb_ovf,
+                        host_seq: 501,
+                        data: b"OVERFLOW_STAGED\r\n".to_vec(),
+                        offset: ScrollbackOffset::default(),
+                    },
+                );
+            });
+            assert!(wait_until(Duration::from_secs(3), || {
+                core.inner.lock().panes.get(&pb).unwrap().ui.is_none()
+            }));
+            drop(hist_barrier);
+            ovf_jh.join().unwrap();
+            let inst_err = inst_jh
+                .join()
+                .unwrap()
+                .err()
+                .expect("staged overflow must fail");
+            assert_eq!(inst_err, "pty_host_attach_superseded");
+            assert!(!core.inner.lock().suspended_ui.contains_key(&pb));
+            assert_eq!(core.suspended_count.load(SeqCst), 2);
+            assert!(!ledger
+                .snapshot()
+                .sessions
+                .contains_key("gui-staged-phantom"));
+            assert_eq!(
+                rt.pane_gui_state("pane-susp-b"),
+                HostedPaneGuiState::LiveBackend
+            );
+        }
+
+        // C: BackendOnly / GuiOrUnattached MUST refuse to kill a suspended LiveGui pane,
+        //    while close_hosted_with_mode(GuiOnly) cleanly reaps it and closes ledger!
+        assert!(!rt.close_hosted_with_mode(
+            "pane-susp-c",
+            HostedCloseMode::BackendOnly(None),
+            &snaps
+        ));
+        assert!(!rt.close_hosted_with_mode(
+            "pane-susp-c",
+            HostedCloseMode::GuiOrUnattached,
+            &snaps
+        ));
+        assert_eq!(
+            rt.pane_gui_state("pane-susp-c"),
+            HostedPaneGuiState::LiveGui(sidc.clone())
+        );
         assert!(rt.close_hosted_with_mode(&sidc, HostedCloseMode::GuiOnly, &snaps));
+        assert_eq!(core.suspended_count.load(SeqCst), 1);
         assert!(!core.inner.lock().suspended_ui.contains_key(&pc));
         assert!(!ledger.snapshot().sessions.contains_key(&sidc));
         assert_eq!(rt.pane_gui_state("pane-susp-c"), HostedPaneGuiState::Gone);
 
+        // D: Manual try_reattach_existing on suspended pane reports previous_gui_session_id
+        //    and closes old ledger entry!
+        {
+            use crate::pty_tauri::hosted_reattach::{try_reattach_existing, ReattachAttempt};
+            let att = match try_reattach_existing(
+                &core,
+                &pd,
+                (80, 24),
+                None,
+                Arc::clone(&ledger),
+                Arc::clone(&emit),
+                &snaps,
+            ) {
+                ReattachAttempt::Attached(a) => a,
+                _ => panic!("reattach suspended pane-susp-d failed"),
+            };
+            assert_eq!(att.previous_gui_session_id.as_deref(), Some(sidd.as_str()));
+            assert_ne!(att.gui_session_id, sidd);
+            assert_eq!(core.suspended_count.load(SeqCst), 0);
+            assert!(!core.inner.lock().suspended_ui.contains_key(&pd));
+            assert!(!ledger.snapshot().sessions.contains_key(&sidd));
+            assert_eq!(
+                rt.pane_gui_state("pane-susp-d"),
+                HostedPaneGuiState::LiveGui(att.gui_session_id)
+            );
+        }
+
         let mgr_shutdown = Arc::clone(&core.manager);
-        drop((fa, fb, fc, core, rt));
+        drop((fa, fb, fc, fd, core, rt));
         mgr_shutdown.connect_existing_and_ensure_primary().unwrap();
         let _ = mgr_shutdown.shutdown_all(1500);
         host.join();
