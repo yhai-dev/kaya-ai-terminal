@@ -183,6 +183,7 @@ pub(crate) fn finish_ui_install_epoch(
     };
     let mut hseq = hist_seq.lock();
     // 0=installed, 1=exited, 2=overflow, 3=shutting_down, 4=superseded, 5=disconnected, 6=snap_err
+    let mut old_susp = None;
     let (code, snap_id, err_msg, pre_hist, pre_ovf, pruned, start_epoch, dom) = {
         let mut g = core.inner.lock();
         let pruned = g.prune_finished_draining();
@@ -214,6 +215,7 @@ pub(crate) fn finish_ui_install_epoch(
                             (ui.take(), Some(a.emit_fn), Some(Arc::clone(&tok)));
                         g.gui_to_pane
                             .insert(sid.clone(), (a.pane_id.clone(), key.0, key.1, tok));
+                        old_susp = g.take_suspended(core, &a.pane_id);
                         (0, snap_id, None, pre, false, pruned, epoch, Some(dom))
                     }
                     Err(e) => (6, None, Some(e), pre, false, pruned, epoch, None),
@@ -238,6 +240,9 @@ pub(crate) fn finish_ui_install_epoch(
         }
     };
     drop(pruned);
+    if let Some(su) = old_susp.filter(|su| su.gui_session_id != sid) {
+        su.ledger.close_session(&su.gui_session_id);
+    }
     if matches!(code, 0 | 1 | 2 | 5 | 6) {
         if code <= 1 {
             master.update_cached_size(a.size.0, a.size.1);
@@ -464,7 +469,7 @@ fn try_reattach_impl(
         };
         on_lock_peeked();
         let _rpc_guard = lock.lock();
-        let (hid, hs, handles, gen, prev_sid, old_ui, old_tok) = {
+        let (hid, hs, handles, gen, prev_sid, old_ui, old_tok, old_susp) = {
             let mut g = core.inner.lock();
             if g.is_stopped_or_stale(start_epoch) {
                 return ReattachAttempt::Error("pty_host_shutting_down".into());
@@ -477,7 +482,6 @@ fn try_reattach_impl(
             }
             let (old_ui, old_tok) = (p.ui.take(), p.ui_credit_active.take());
             p.ui_emit_fn = None;
-            let prev = old_ui.as_ref().map(|u| u.gui_session_id.clone());
             let _ = reset_pre_ui(p, true);
             let h: PaneSyncHandles = (
                 p.master.clone(),
@@ -486,12 +490,20 @@ fn try_reattach_impl(
                 Arc::clone(&p.agy_display),
             );
             let (hid, hs, gen) = (p.host_id.clone(), p.host_session_id.clone(), p.ui_gen);
+            let old_susp = g.take_suspended_matching(core, pane_id, &hid, &hs);
+            let prev = old_ui
+                .as_ref()
+                .map(|u| u.gui_session_id.clone())
+                .or_else(|| old_susp.as_ref().map(|su| su.gui_session_id.clone()));
             if let Some(ref sid) = prev {
                 g.gui_to_pane.remove(sid);
             }
-            (hid, hs, h, gen, prev, old_ui, old_tok)
+            (hid, hs, h, gen, prev, old_ui, old_tok, old_susp)
         };
         old_ui.into_iter().for_each(HostedUiDispatcher::detach);
+        if let Some(su) = old_susp {
+            su.ledger.close_session(&su.gui_session_id);
+        }
         if old_tok.is_some() {
             retire_credit_token(core, old_tok, &hid, &hs);
         }

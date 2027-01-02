@@ -34,15 +34,34 @@ use std::{
 
 type PaneLock = (PaneId, HostId, HostSessionId, Arc<Mutex<()>>);
 
-fn same_pane(p: &HostedPaneState, hid: &HostId, hs: &HostSessionId, sid: Option<&str>) -> bool {
+fn same_pane(
+    g: &HostedRuntimeInner,
+    p: &HostedPaneState,
+    hid: &HostId,
+    hs: &HostSessionId,
+    sid: Option<&str>,
+) -> bool {
     (&p.host_id, &p.host_session_id) == (hid, hs)
-        && sid.is_none_or(|s| p.ui.as_ref().is_some_and(|u| u.gui_session_id == s))
+        && sid.is_none_or(|s| {
+            p.ui.as_ref().is_some_and(|u| u.gui_session_id == s)
+                || g.suspended_matching(p)
+                    .is_some_and(|su| su.gui_session_id == s)
+        })
 }
 
 fn lookup_gui_locked(g: &HostedRuntimeInner, sid: &str) -> Option<PaneLock> {
-    let (p, h, s, _) = g.gui_to_pane.get(sid)?.clone();
+    let (p, h, s) = g
+        .gui_to_pane
+        .get(sid)
+        .map(|(p, h, s, _)| (p.clone(), h.clone(), s.clone()))
+        .or_else(|| {
+            g.suspended_ui
+                .iter()
+                .find(|(_, su)| su.gui_session_id == sid)
+                .map(|(p, su)| (p.clone(), su.host_id.clone(), su.host_session_id.clone()))
+        })?;
     let x = g.panes.get(&p)?;
-    same_pane(x, &h, &s, None).then(|| (p, h, s, Arc::clone(&x.ui_rpc_lock)))
+    same_pane(g, x, &h, &s, None).then(|| (p, h, s, Arc::clone(&x.ui_rpc_lock)))
 }
 
 fn peek_gui_lock(core: &HostedRuntimeCore, sid: &str, drop_drain: bool) -> Option<PaneLock> {
@@ -71,17 +90,22 @@ pub(crate) fn detach_ui_by_gui_session_id(
     loop {
         let (pid, hid, hs, lock) = peek_gui_lock(core, gui_sid, true)?;
         let _rpc_guard = lock.lock();
-        let (old_ui, old_tok, drain) = {
+        let (old_ui, old_tok, old_susp, drain) = {
             let mut g = core.inner.lock();
             let sd = g.is_stopping();
+            let ok = !sd
+                && g.panes
+                    .get(&pid)
+                    .is_some_and(|p| same_pane(&g, p, &hid, &hs, Some(gui_sid)));
             match g.panes.get_mut(&pid) {
                 Some(p) if !Arc::ptr_eq(&p.ui_rpc_lock, &lock) => continue,
-                Some(p) if !sd && same_pane(p, &hid, &hs, Some(gui_sid)) => {
+                Some(p) if ok => {
                     let (u, t) = (p.ui.take(), p.ui_credit_active.take());
                     p.ui_emit_fn = None;
                     p.ui_gen = p.ui_gen.wrapping_add(1);
+                    let su = g.take_suspended_matching(core, &pid, &hid, &hs);
                     g.gui_to_pane.remove(gui_sid);
-                    (u, t, g.draining.remove(gui_sid))
+                    (u, t, su, g.draining.remove(gui_sid))
                 }
                 _ => {
                     g.gui_to_pane.remove(gui_sid);
@@ -94,6 +118,9 @@ pub(crate) fn detach_ui_by_gui_session_id(
         };
         drop(drain);
         old_ui.into_iter().for_each(HostedUiDispatcher::detach);
+        if let Some(su) = old_susp {
+            su.ledger.close_session(&su.gui_session_id);
+        }
         retire_credit_token(core, old_tok, &hid, &hs);
         let pane_str = pid.as_str().to_owned();
         snaps.discard_for_owner(&pane_str, &owner_key(&hid, &hs));
@@ -104,8 +131,15 @@ pub(crate) fn detach_ui_by_gui_session_id(
     }
 }
 
-fn backend_matches(p: &HostedPaneState, dom: Option<&Arc<PaneWriteDomain>>) -> bool {
-    p.ui.is_none() && !p.attaching_ui && dom.is_none_or(|d| Arc::ptr_eq(&p.domain, d))
+fn backend_matches(
+    g: &HostedRuntimeInner,
+    p: &HostedPaneState,
+    dom: Option<&Arc<PaneWriteDomain>>,
+) -> bool {
+    p.ui.is_none()
+        && g.suspended_matching(p).is_none()
+        && !p.attaching_ui
+        && dom.is_none_or(|d| Arc::ptr_eq(&p.domain, d))
 }
 
 /// 显式关闭托管会话（接受 `gui_session_id` 或 `pane_id`）：退场期间拒绝以保留后台终端；
@@ -180,7 +214,8 @@ fn close_hosted_session_impl(
                 };
                 match pid.as_ref().and_then(|p| g.panes.get(p)) {
                     Some(x)
-                        if matches!(mode, HostedCloseMode::Any) || backend_matches(x, exp_dom) =>
+                        if matches!(mode, HostedCloseMode::Any)
+                            || backend_matches(&g, x, exp_dom) =>
                     {
                         (
                             Some((
@@ -259,14 +294,14 @@ fn close_hosted_session_impl(
                     continue
                 }
                 Some(p)
-                    if same_pane(p, &hid, &hs, sid)
+                    if same_pane(&g, p, &hid, &hs, sid)
                         && (by_gui
                             || match &mode {
                                 HostedCloseMode::Any | HostedCloseMode::GuiOnly => true,
                                 HostedCloseMode::BackendOnly(dom) => {
-                                    backend_matches(p, dom.as_ref())
+                                    backend_matches(&g, p, dom.as_ref())
                                 }
-                                HostedCloseMode::GuiOrUnattached => backend_matches(p, None),
+                                HostedCloseMode::GuiOrUnattached => backend_matches(&g, p, None),
                             }) =>
                 {
                     (true, by_gui.then(|| g.draining.remove(target)).flatten())
@@ -314,7 +349,7 @@ pub(crate) fn resize_hosted_pane(
             }
             match g.panes.get(&pid) {
                 Some(p) if !Arc::ptr_eq(&p.ui_rpc_lock, &lock) => continue,
-                Some(p) if same_pane(p, &hid, &hs, Some(gui_sid)) => Some((
+                Some(p) if same_pane(&g, p, &hid, &hs, Some(gui_sid)) => Some((
                     Arc::clone(&p.alive),
                     p.master.clone(),
                     Arc::clone(&p.history_entry),
@@ -393,7 +428,7 @@ pub(crate) fn set_scrollback_persistence_all(core: &Arc<HostedRuntimeCore>, enab
             let g = core.inner.lock();
             !g.is_stopping()
                 && g.panes.get(&pid).is_some_and(|p| {
-                    same_pane(p, &hid, &hs, None) && Arc::ptr_eq(&p.ui_rpc_lock, &lock)
+                    same_pane(&g, p, &hid, &hs, None) && Arc::ptr_eq(&p.ui_rpc_lock, &lock)
                 })
         };
         if !same {
@@ -433,7 +468,7 @@ pub(crate) fn shutdown_all(
     timeout_ms: u64,
 ) -> u32 {
     let _cg = core.connect_gate.lock();
-    let (panes, drains, prev_orphans, prev_panes, mut prev_exited) = {
+    let (panes, susp, drains, prev_orphans, prev_panes, mut prev_exited) = {
         let mut g = core.inner.lock();
         if g.shutting_down {
             return 0;
@@ -448,8 +483,10 @@ pub(crate) fn shutdown_all(
         g.inflight_attaches
             .values_mut()
             .for_each(|(_, c)| *c = true);
+        let susp = g.drain_suspended(core);
         (
             g.panes.drain().map(|(_, p)| p).collect::<Vec<_>>(),
+            susp,
             g.draining.drain().map(|(_, h)| h).collect::<Vec<_>>(),
             std::mem::take(&mut g.pending_orphan_closes),
             std::mem::take(&mut g.pending_orphan_panes),
@@ -457,6 +494,9 @@ pub(crate) fn shutdown_all(
         )
     };
     let _sd_guard = ShutdownAllGuard(core);
+    for s in susp {
+        s.ledger.close_session(&s.gui_session_id);
+    }
     drop(drains);
     let mut tracked: Vec<(HostId, HostSessionId, Option<PaneId>)> =
         Vec::with_capacity(panes.len() + prev_orphans.len());

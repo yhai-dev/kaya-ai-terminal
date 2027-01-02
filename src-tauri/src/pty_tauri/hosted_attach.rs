@@ -149,23 +149,31 @@ mod unix_attach {
         host_id: &HostId,
         hs: &HostSessionId,
     ) {
-        let removed = {
+        let (removed, old_susp) = {
             let mut g = core.inner.lock();
             let ok = g
                 .panes
                 .get(pane_id)
                 .is_some_and(|p| &p.host_id == host_id && &p.host_session_id == hs);
             let removed = ok.then(|| g.panes.remove(pane_id)).flatten();
+            let mut old_susp = None;
             if let Some(ref p) = removed {
                 g.session_to_pane.remove(&(host_id.clone(), hs.clone()));
                 p.alive.store(false, SeqCst);
                 if let Some(ref u) = p.ui {
                     g.gui_to_pane.remove(&u.gui_session_id);
                 }
+                old_susp = g.take_suspended_matching(core, pane_id, host_id, hs);
+                if let Some(ref s) = old_susp {
+                    g.gui_to_pane.remove(&s.gui_session_id);
+                }
                 g.boot_agents.remove(pane_id.as_str());
             }
-            removed
+            (removed, old_susp)
         };
+        if let Some(s) = old_susp {
+            s.ledger.close_session(&s.gui_session_id);
+        }
         if let Some(mut p) = removed {
             retire_hosted_scrollback(&p.log_path, &p.owner_id);
             retire_credit_token(core, p.ui_credit_active.take(), host_id, hs);

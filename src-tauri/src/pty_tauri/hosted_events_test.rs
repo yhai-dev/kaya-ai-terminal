@@ -1152,4 +1152,166 @@ mod unix_tests {
         assert!(core.inner.lock().exited_pre_ui.is_empty());
         drop((core, rt));
     }
+
+    #[test]
+    fn suspended_ui_handles_session_exited_eof_explicit_detach_and_close_cleanly() {
+        use crate::pty_tauri::hosted::{
+            HostedCloseMode, HostedCreateOutcome, HostedCreateParams, HostedPaneGuiState,
+        };
+        use crate::pty_tauri::hosted_snapshot::LiveAttachSnapshotStore;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = PtyHostPaths {
+            control_dir: tmp.path().join("ctrl-supl"),
+            runtime_dir: tmp.path().join("rt-supl"),
+            terminal_dir: tmp.path().join("term-supl"),
+        };
+        let sha = "8".repeat(64);
+        let host_id = HostId::parse("h-supl").unwrap();
+        let host = HostServer::start(HostServerConfig {
+            host_id: host_id.clone(),
+            binary_version: "1.2.0".into(),
+            binary_sha256: sha.clone(),
+            control_dir: paths.control_dir.clone(),
+            runtime_dir: paths.runtime_dir.clone(),
+            terminal_dir: paths.terminal_dir.clone(),
+            idle_grace: Duration::from_secs(30),
+            initial_role: HostRole::Primary,
+        })
+        .unwrap();
+
+        let rt = HostedRuntime::new_enabled(
+            paths,
+            Some(PtyHostArtifact {
+                source_path: PathBuf::from("/never-spawned"),
+                sha256: sha,
+                version: "1.2.0".into(),
+            }),
+            "1.2.0".into(),
+        );
+        let core = Arc::clone(rt.core.as_ref().unwrap());
+        let weak_core = Arc::downgrade(&core);
+        let ledger = Arc::new(ParserCreditLedger::new(CreditBudgets {
+            per_session_bytes: 64 * 1024,
+            per_session_frames: 1,
+            global_bytes: 512 * 1024,
+            global_frames: 16,
+        }));
+        let snaps = LiveAttachSnapshotStore::new();
+        let events: Arc<Mutex<Vec<HostedUiEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let core_chk = Arc::clone(&core);
+        let ev_cb = Arc::clone(&events);
+        let emit: HostedUiEmitFn = Arc::new(move |ev| {
+            if ev.kind == "eof" {
+                // If on_session_exited held non-reentrant parking_lot::Mutex core.inner on this thread,
+                // locking here would deadlock; blocking lock avoids racing background pty-host-ev chunks.
+                drop(core_chk.inner.lock());
+            }
+            ev_cb.lock().unwrap().push(ev);
+            Ok(())
+        });
+
+        let create_and_suspend = |name: &str| {
+            let out = match rt.try_create_or_attach_hosted(
+                HostedCreateParams {
+                    pane_id: name.into(),
+                    shell: "/bin/sh".into(),
+                    args: vec![],
+                    cwd: None,
+                    env: vec![],
+                    zdotdir_path: None,
+                    cols: 80,
+                    rows: 24,
+                    scrollback_enabled: false,
+                },
+                Arc::clone(&ledger),
+                Arc::clone(&emit),
+                &snaps,
+            ) {
+                HostedCreateOutcome::Attached(o) => o,
+                _ => panic!("create {name} failed"),
+            };
+            let sid = out.gui_session_id;
+            let pid = PaneId::parse(name).unwrap();
+            let hs = core
+                .inner
+                .lock()
+                .panes
+                .get(&pid)
+                .unwrap()
+                .host_session_id
+                .clone();
+            for seq in 100..400u64 {
+                handle_host_event(
+                    &weak_core,
+                    host_id.clone(),
+                    HostEvent::OutputChunk {
+                        host_session_id: hs.clone(),
+                        host_seq: seq,
+                        data: vec![b'X'; 32 * 1024],
+                        offset: ScrollbackOffset::default(),
+                    },
+                );
+                if core.inner.lock().suspended_ui.contains_key(&pid) {
+                    break;
+                }
+                if seq < 103 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            assert!(core.inner.lock().suspended_ui.contains_key(&pid));
+            (pid, hs, sid, out.fresh_entry.unwrap())
+        };
+
+        let (pa, hsa, sida, fa) = create_and_suspend("pane-susp-a");
+        let (pb, _hsb, sidb, fb) = create_and_suspend("pane-susp-b");
+        let (pc, _hsc, sidc, fc) = create_and_suspend("pane-susp-c");
+
+        // A: Real SessionExited while suspended -> emits eof off-lock and closes ledger session!
+        handle_host_event(
+            &weak_core,
+            host_id.clone(),
+            HostEvent::SessionExited {
+                host_session_id: hsa,
+                pane_id: pa.clone(),
+                exit_code: Some(0),
+            },
+        );
+        assert!(!core.inner.lock().suspended_ui.contains_key(&pa));
+        assert!(!ledger.snapshot().sessions.contains_key(&sida));
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.session_id == sida && e.kind == "eof"));
+
+        // B: Explicit detach_ui_by_gui_session_id while suspended -> LiveBackend, zero eof, ledger closed!
+        assert_eq!(
+            rt.detach_ui_by_gui_session_id(&sidb, &snaps).as_deref(),
+            Some("pane-susp-b")
+        );
+        assert!(!core.inner.lock().suspended_ui.contains_key(&pb));
+        assert!(!ledger.snapshot().sessions.contains_key(&sidb));
+        assert_eq!(
+            rt.pane_gui_state("pane-susp-b"),
+            HostedPaneGuiState::LiveBackend
+        );
+        assert!(!events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.session_id == sidb && e.kind == "eof"));
+
+        // C: Explicit close_hosted_with_mode(GuiOnly) while suspended -> Gone, ledger closed!
+        assert!(rt.close_hosted_with_mode(&sidc, HostedCloseMode::GuiOnly, &snaps));
+        assert!(!core.inner.lock().suspended_ui.contains_key(&pc));
+        assert!(!ledger.snapshot().sessions.contains_key(&sidc));
+        assert_eq!(rt.pane_gui_state("pane-susp-c"), HostedPaneGuiState::Gone);
+
+        let mgr_shutdown = Arc::clone(&core.manager);
+        drop((fa, fb, fc, core, rt));
+        mgr_shutdown.connect_existing_and_ensure_primary().unwrap();
+        let _ = mgr_shutdown.shutdown_all(1500);
+        host.join();
+    }
 }

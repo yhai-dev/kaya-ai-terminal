@@ -116,6 +116,7 @@ impl Drop for HostedUiDrainHandle {
 pub(crate) struct HostedUiDispatcher {
     pub gui_session_id: String,
     pub min_host_seq: u64,
+    generation: u64,
     tx: Option<mpsc::SyncSender<Vec<u8>>>,
     detached: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
@@ -187,7 +188,7 @@ impl HostedUiDispatcher {
         emit_fn: HostedUiEmitFn,
         spawner: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
     ) -> Result<Self, String> {
-        ledger.register_session(&gui_session_id);
+        let generation = ledger.begin_dispatcher_generation(&gui_session_id);
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(bound.max(1));
         let detached = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
@@ -202,7 +203,7 @@ impl HostedUiDispatcher {
         );
         let handle = match spawner(Box::new(move || {
             if !gate_d.wait_active() {
-                led_d.close_session(&sid_d);
+                led_d.close_session_if_generation(&sid_d, generation);
                 fin_d.store(true, SeqCst);
                 return;
             }
@@ -210,7 +211,11 @@ impl HostedUiDispatcher {
             run_dispatcher_gated(
                 rx,
                 ui_alive,
-                CreditGate::Ledger(led_d, sid_d.clone()),
+                CreditGate::SuspendableLedger {
+                    ledger: led_d,
+                    session_id: sid_d.clone(),
+                    generation,
+                },
                 |chunk, kind, credit| {
                     if det_d.load(SeqCst) {
                         return Ok(());
@@ -229,7 +234,7 @@ impl HostedUiDispatcher {
         })) {
             Ok(h) => h,
             Err(_) => {
-                ledger.close_session(&gui_session_id);
+                ledger.close_session_if_generation(&gui_session_id, generation);
                 return Err("hosted_ui_dispatcher_spawn_failed".to_owned());
             }
         };
@@ -238,6 +243,7 @@ impl HostedUiDispatcher {
         Ok(Self {
             gui_session_id,
             min_host_seq,
+            generation,
             tx: Some(tx),
             detached,
             finished,
@@ -296,6 +302,25 @@ impl HostedUiDispatcher {
     /// 主动解绑 UI（`detach_shell_ui` / 重连替换）：静默终止派发器、归还全部信用、零 `"eof"`。
     pub(crate) fn detach(mut self) {
         self.detach_in_place();
+    }
+
+    /// 溢出临时挂起 UI：仅挂起本代次派发器并释放未决信用，保留 `ParserCreditLedger` 单调 `next_seq` 与 `consumer`。
+    pub(crate) fn detach_preserving_ledger_seq(
+        mut self,
+    ) -> (String, Arc<ParserCreditLedger>, HostedUiEmitFn) {
+        self.handed_off = true;
+        self.detached.store(true, SeqCst);
+        self.ledger
+            .suspend_generation(&self.gui_session_id, self.generation);
+        self.gate.cancel();
+        drop(self.tx.take());
+        #[cfg(test)]
+        drop(self.worker.take());
+        (
+            std::mem::take(&mut self.gui_session_id),
+            Arc::clone(&self.ledger),
+            Arc::clone(&self.emit_fn),
+        )
     }
 
     fn detach_in_place(&mut self) {
