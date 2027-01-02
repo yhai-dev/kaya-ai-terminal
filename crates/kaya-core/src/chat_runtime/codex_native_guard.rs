@@ -7,13 +7,17 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::chat_runtime::codex_ecosystem_config::contains_forbidden_agent_keys;
+use crate::chat_runtime::codex_ecosystem_config::{
+    contains_forbidden_agent_keys, resolve_desktop_workspace_root,
+};
 use crate::chat_runtime::codex_interaction::CodexPermissionMode;
 use crate::chat_runtime::codex_launch::{
     LaunchIsolationMode, PROD_GATEWAY_TOKEN_ENV, PROD_PROVIDER_ID,
 };
 use crate::chat_runtime::RuntimeError;
 use crate::llm::tool_registry::ToolRegistry;
+use crate::memory::scope::normalize_scope;
+use crate::memory::types::MemoryScope;
 
 pub const CODEX_NATIVE_READ_ONLY_HOST_TOOLS: [&str; 5] = [
     "probe_env",
@@ -437,6 +441,172 @@ pub fn strip_remote_report_rows(text: String, strip: bool) -> String {
     });
     out.map_or(text, |o| o.unwrap_or_else(|| R.into()))
 }
+/// 回合信任隔离档（与 `CodexPermissionMode` 正交）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrustIsolationTier {
+    TrustedNativeDirect,
+    UntrustedIsolatedSeatbelt,
+}
+/// 桌面工作区纯文件系统身份许可（解耦 Coordination `codex_grants`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceDirectoryPermit {
+    pub canonical_root: PathBuf,
+    pub directory_id: String,
+}
+/// 桌面 Chat 工作区目标唯一权威类型：将默认 `$HOME` 执行目录与 `MemoryScope::Unbound` 物理分离。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DesktopWorkspaceTarget {
+    DefaultHome { canonical_home: PathBuf },
+    SelectedDirectory(WorkspaceDirectoryPermit),
+}
+impl DesktopWorkspaceTarget {
+    pub fn default_home(home: &Path, kaya: &Path) -> Result<Self, RuntimeError> {
+        let canonical_home = resolve_desktop_workspace_root(home, kaya, Some(home))?;
+        Ok(Self::DefaultHome { canonical_home })
+    }
+    pub fn selected_directory(
+        dir: &Path,
+        id: String,
+        kaya: &Path,
+        home: Option<&Path>,
+    ) -> Result<Self, RuntimeError> {
+        if id.trim().is_empty() {
+            return Err(RuntimeError::PermissionDenied);
+        }
+        let canonical_root = resolve_desktop_workspace_root(dir, kaya, home)?;
+        Ok(Self::SelectedDirectory(WorkspaceDirectoryPermit {
+            canonical_root,
+            directory_id: id,
+        }))
+    }
+    pub fn effective_cwd(&self) -> &Path {
+        match self {
+            Self::DefaultHome { canonical_home } => canonical_home,
+            Self::SelectedDirectory(p) => &p.canonical_root,
+        }
+    }
+    pub fn writable_roots(&self, w: bool) -> Vec<PathBuf> {
+        Vec::from_iter(w.then(|| self.effective_cwd().to_path_buf()))
+    }
+    pub fn memory_scope(&self) -> MemoryScope {
+        match self {
+            Self::DefaultHome { .. } => MemoryScope::Unbound,
+            Self::SelectedDirectory(p) => {
+                let s = p.canonical_root.to_string_lossy().into_owned();
+                normalize_scope(&MemoryScope::Project(s))
+            }
+        }
+    }
+}
+/// 对齐冻结 Codex v0.169.0 Schema 的 4 档 × 交互/定时 `(sandbox, approvalPolicy)` 矩阵。
+pub fn native_thread_options_for_turn(
+    mode: CodexPermissionMode,
+    iso: LaunchIsolationMode,
+    tier: TrustIsolationTier,
+    unattended: bool,
+) -> Result<(&'static str, &'static str), RuntimeError> {
+    use {CodexPermissionMode as M, LaunchIsolationMode as I, TrustIsolationTier as T};
+    if tier != T::TrustedNativeDirect {
+        return (iso == I::ReadOnlySeatbelt && mode == M::ReadOnly)
+            .then_some(("danger-full-access", "on-request"))
+            .ok_or(RuntimeError::PermissionDenied);
+    }
+    if iso != I::NativeDirect {
+        return Err(RuntimeError::PermissionDenied);
+    }
+    Ok(match (mode, unattended) {
+        (M::ReadOnly, false) => ("read-only", "on-request"),
+        (M::ReadOnly | M::AskWorkspace, true) => ("read-only", "never"),
+        (M::AskWorkspace, false) => ("workspace-write", "on-request"),
+        (M::AutoWorkspace, _) => ("workspace-write", "never"),
+        (M::FullAccess, _) => ("danger-full-access", "never"),
+    })
+}
+/// 对齐冻结 Codex v0.169.0 `TurnStartParams.json::SandboxPolicy` 的回合策略矩阵。
+pub fn native_turn_sandbox_policy_for_turn(
+    mode: CodexPermissionMode,
+    iso: LaunchIsolationMode,
+    tier: TrustIsolationTier,
+    unattended: bool,
+    roots: &[PathBuf],
+) -> Result<(Value, &'static str), RuntimeError> {
+    use TrustIsolationTier::UntrustedIsolatedSeatbelt as Iso;
+    let (sb, ap) = native_thread_options_for_turn(mode, iso, tier, unattended)?;
+    let p = match (tier, sb) {
+        (Iso, _) => json!({"type": "externalSandbox", "networkAccess": "restricted"}),
+        (_, "read-only") => json!({"type": "readOnly", "networkAccess": true}),
+        (_, "workspace-write") if !roots.is_empty() => {
+            let r: Vec<_> = roots.iter().map(|x| x.to_string_lossy()).collect();
+            json!({"type": "workspaceWrite", "writableRoots": r, "networkAccess": true, "excludeSlashTmp": false, "excludeTmpdirEnvVar": false})
+        }
+        (_, "danger-full-access") => json!({"type": "dangerFullAccess"}),
+        _ => return Err(RuntimeError::PermissionDenied),
+    };
+    Ok((p, ap))
+}
+/// 核验 `thread/start` 响应与 `TrustIsolationTier × CodexPermissionMode × unattended` 矩阵精确一致。
+#[allow(clippy::too_many_arguments)]
+pub fn verify_thread_sandbox_response_for_turn(
+    resp: &Value,
+    cwd: &str,
+    model: &str,
+    mode: CodexPermissionMode,
+    iso: LaunchIsolationMode,
+    tier: TrustIsolationTier,
+    unattended: bool,
+    roots: &[PathBuf],
+) -> Result<(), RuntimeError> {
+    use TrustIsolationTier::UntrustedIsolatedSeatbelt as Iso;
+    let e = RuntimeError::SystemConfigUnverified;
+    let (sb_exp, ap) =
+        native_thread_options_for_turn(mode, iso, tier, unattended).map_err(|_| e)?;
+    let ok_hdr = resp["modelProvider"].as_str() == Some(PROD_PROVIDER_ID)
+        && resp["model"].as_str() == Some(model)
+        && resp["cwd"].as_str() == Some(cwd)
+        && resp["approvalPolicy"].as_str() == Some(ap)
+        && resp
+            .get("approvalsReviewer")
+            .is_none_or(|v| v.as_str() == Some("user"));
+    let sb = ok_hdr
+        .then(|| resp.get("sandbox").and_then(Value::as_object))
+        .flatten()
+        .ok_or(e)?;
+    let kind = sb.get("type").and_then(Value::as_str);
+    let ok = match (tier, sb_exp) {
+        (Iso, _) | (_, "danger-full-access") => kind == Some("dangerFullAccess"),
+        (_, "read-only") => kind == Some("readOnly"),
+        (_, "workspace-write") => {
+            let allow: BTreeSet<_> = roots.iter().map(|r| norm_cmp_path(r)).collect();
+            let ok_r = |v: &Value| {
+                v.as_str().filter(|s| !s.is_empty()).is_some_and(|s| {
+                    let x = Path::new(s);
+                    x.is_absolute()
+                        && !x.components().any(|c| matches!(c, Component::ParentDir))
+                        && allow.contains(&norm_cmp_path(x))
+                })
+            };
+            kind == Some("workspaceWrite")
+                && allow.contains(&norm_cmp_path(Path::new(cwd)))
+                && sb
+                    .get("writableRoots")
+                    .is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(ok_r)))
+        }
+        _ => false,
+    };
+    ok.then_some(()).ok_or(e)
+}
+/// 按 `TrustIsolationTier` 核验 `config/read` 生效配置：`TrustedNativeDirect` 放开 `web_search` 与外部生态，仍硬锁 `kaya_gateway`。
+pub fn verify_native_effective_config_for_tier(
+    cfg: &Value,
+    ep: SocketAddr,
+    model: &str,
+    tier: TrustIsolationTier,
+    allow_ext: bool,
+) -> Result<(), RuntimeError> {
+    let iso = tier == TrustIsolationTier::UntrustedIsolatedSeatbelt;
+    verify_native_effective_config(cfg, ep, model, iso, allow_ext && !iso)
+}
+
 #[cfg(test)]
 #[path = "codex_native_guard_test.rs"]
 mod tests;

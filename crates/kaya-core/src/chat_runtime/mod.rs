@@ -3,6 +3,8 @@
 //! 本模块仅定义零内容（zero-content）的共享枚举、错误码、可用性 DTO、
 //! 模型兼容判定与受控交接摘要构建器，不包含任何平台侧进程启动或敏感内容日志。
 
+#[cfg(test)]
+mod chat_full_tools_contract_test;
 pub mod codex_ecosystem_config;
 pub mod codex_host;
 pub mod codex_interaction;

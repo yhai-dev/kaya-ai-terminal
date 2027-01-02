@@ -34,10 +34,29 @@ const FORBIDDEN_AGENT_KEYS: &str = "model,modelprovider,modelproviders,defaultsu
 const FORBIDDEN_FEATURE_KEYS: &str = "unboundedconnectionretries,memories,guardiansubagent,\
     autoreview,approvalsreviewer,codexhooks,shellsnapshot,remotecompaction,externalsandbox,\
     dangerfullaccess,disablesandbox,nosandbox,apps,browseruse,computeruse";
+const TRUSTED_FORBIDDEN_FEATURE_KEYS: &str =
+    "unboundedconnectionretries,memories,guardiansubagent,\
+    autoreview,approvalsreviewer,codexhooks,remotecompaction,externalsandbox,\
+    dangerfullaccess,disablesandbox,nosandbox";
 const EXACT_PROTECTED: &str = "/,/Users,/home,/var,/private,/private/var,/tmp,/private/tmp";
+const EXACT_FORBIDDEN_WS_ROOTS: &str = "/,/Users,/home,/var,/private,/private/var";
 const SUBTREE_PROTECTED: &str = "/System,/Library,/usr,/bin,/sbin,/etc,/private/etc,/dev,\
     /proc,/sys,/root,/private/var/db,/private/var/root";
 const USER_PROTECTED_SUBS: &str = ".kaya,.kaya-host,.codex,.ssh,.aws,.gnupg,.kube";
+const USER_CREDENTIAL_SUBS: &str = ".ssh,.aws,.gnupg,.kube";
+/// 卡雅宿主控制面在 `~/.kaya/` 下的唯一权威受保护子路径清单（含受管 `CODEX_HOME` 即 `~/.kaya/codex`）。
+pub const HOST_CONTROL_KAYA_SUBPATHS: &[&str] = &[
+    "codex",
+    "gateway",
+    "auth",
+    "vault-locks",
+    "agent-runtimes",
+    "agents.d",
+    "proxy.json",
+    "proxy.pending.json",
+    "proxy.lock",
+    "agent-overrides.json",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EcosystemMergeOptions {
@@ -182,6 +201,68 @@ pub fn is_protected_host_path(path: &Path, kaya_root: &Path, user_home: Option<&
         })
 }
 
+fn invalid_path_shape(p: &Path) -> bool {
+    p.to_str().is_none_or(|r| {
+        !p.is_absolute()
+            || r.is_empty()
+            || r.bytes().any(|b| b < 0x20 || b == 0x7f)
+            || p.components().any(|c| matches!(c, Component::ParentDir))
+    })
+}
+/// 单向判定路径是否落入卡雅宿主控制面保护域（`~/.kaya-host/**` 及 `HOST_CONTROL_KAYA_SUBPATHS`）。
+pub fn is_protected_host_control_path(p: &Path, kaya: &Path, home: Option<&Path>) -> bool {
+    if invalid_path_shape(p) {
+        return true;
+    }
+    let cp = norm_cmp(p);
+    let in_host = |h: &Path| cp.starts_with(norm_cmp(&h.join(".kaya-host")));
+    let is_k = |n: &std::ffi::OsStr| {
+        n.to_str().is_some_and(|s| {
+            s == ".kaya" || (cfg!(target_os = "macos") && s.eq_ignore_ascii_case(".kaya"))
+        })
+    };
+    let kp = kaya
+        .file_name()
+        .filter(|n| is_k(n))
+        .and_then(|_| kaya.parent());
+    kp.is_some_and(in_host)
+        || home.is_some_and(in_host)
+        || HOST_CONTROL_KAYA_SUBPATHS
+            .iter()
+            .any(|s| cp.starts_with(norm_cmp(&kaya.join(s))))
+}
+/// 单向判定目录是否禁止作为桌面工作区根：拒绝不存在/非目录、控制面、`~/.kaya` 根、系统与凭证目录，放行 `$HOME` 与 `~/.kaya/work`。
+pub fn is_forbidden_workspace_root(p: &Path, kaya: &Path, home: Option<&Path>) -> bool {
+    if invalid_path_shape(p) || !p.is_dir() || is_protected_host_control_path(p, kaya, home) {
+        return true;
+    }
+    let cp = norm_cmp(p);
+    let sub = |t: &Path| cp.starts_with(norm_cmp(t));
+    cp == norm_cmp(kaya)
+        || EXACT_FORBIDDEN_WS_ROOTS
+            .split(',')
+            .any(|x| cp == norm_cmp(Path::new(x)))
+        || SUBTREE_PROTECTED.split(',').any(|x| sub(Path::new(x)))
+        || home.is_some_and(|h| USER_CREDENTIAL_SUBS.split(',').any(|s| sub(&h.join(s))))
+}
+/// 核验桌面 Chat 工作区目录（允许 `$HOME` 及任意非禁止本地目录，零 Coordination 授权依赖）。
+pub fn resolve_desktop_workspace_root(
+    ws: &Path,
+    kaya: &Path,
+    home: Option<&Path>,
+) -> Result<PathBuf, RuntimeError> {
+    if invalid_path_shape(ws) {
+        return Err(RuntimeError::PermissionDenied);
+    }
+    let c = std::fs::canonicalize(ws).map_err(|_| RuntimeError::RouteRevoked)?;
+    if !c.is_dir() || c != ws {
+        return Err(RuntimeError::RouteRevoked);
+    }
+    (!is_forbidden_workspace_root(&c, kaya, home))
+        .then_some(c)
+        .ok_or(RuntimeError::PermissionDenied)
+}
+
 /// 核验已绑定的 `project_root` 存在、为规范目录且不触碰任何宿主保护路径。
 pub fn resolve_authorized_project_root(
     project_root: &Path,
@@ -225,8 +306,15 @@ pub fn fingerprint_user_codex_config(path: &Path) -> Option<String> {
     read_bounded_user_config(path).and_then(|b| sha256_reader(&mut &b[..]).ok())
 }
 
-fn base_kaya_table(opts: &EcosystemMergeOptions, roots: &[PathBuf]) -> Result<Tbl, RuntimeError> {
-    let (m, ep, mem) = (&opts.wire_model, opts.endpoint, opts.memory_enabled);
+fn forb_keys(t: bool) -> &'static str {
+    [FORBIDDEN_FEATURE_KEYS, TRUSTED_FORBIDDEN_FEATURE_KEYS][usize::from(t)]
+}
+fn base_kaya_table(
+    opts: &EcosystemMergeOptions,
+    r: &[PathBuf],
+    t: bool,
+) -> Result<Tbl, RuntimeError> {
+    let (m, ep, mem, net, ex_tmp) = (&opts.wire_model, opts.endpoint, opts.memory_enabled, t, !t);
     let src = format!(
         "model = \"{m}\"\nmodel_provider = \"{PROD_PROVIDER_ID}\"\napprovals_reviewer = \"user\"\n\
          [model_providers.{PROD_PROVIDER_ID}]\nname = \"Kaya Local Gateway\"\n\
@@ -237,26 +325,28 @@ fn base_kaya_table(opts: &EcosystemMergeOptions, roots: &[PathBuf]) -> Result<Tb
          [features]\nunbounded_connection_retries = false\nmemories = {mem}\n\
          [memories]\nuse_memories = {mem}\ngenerate_memories = {mem}\n\
          extract_model = \"{m}\"\nconsolidation_model = \"{m}\"\n\
-         [sandbox_workspace_write]\nnetwork_access = false\n\
-         exclude_slash_tmp = true\nexclude_tmpdir_env_var = true\n"
+         [sandbox_workspace_write]\nnetwork_access = {net}\n\
+         exclude_slash_tmp = {ex_tmp}\nexclude_tmpdir_env_var = {ex_tmp}\n"
     );
     let Tv::Table(mut root) = toml::from_str(&src).map_err(|_| RuntimeError::LaunchFailed)? else {
         return Err(RuntimeError::LaunchFailed);
     };
-    let arr = roots
+    let arr = r
         .iter()
         .map(|p| Tv::String(p.to_string_lossy().into_owned()))
         .collect();
     if let Some(Tv::Table(sw)) = root.get_mut("sandbox_workspace_write") {
         sw.insert("writable_roots".into(), Tv::Array(arr));
     }
-    if !opts.writable_native_mode {
+    if t {
+        root.insert("web_search".into(), "live".into());
+    } else if !opts.writable_native_mode {
         root.insert("web_search".into(), "disabled".into());
     }
     Ok(root)
 }
 
-fn merge_user_table(base: &mut Tbl, user: &Tbl, writable: bool, allow_ext: bool) {
+fn merge_user_table(base: &mut Tbl, user: &Tbl, writable: bool, allow_ext: bool, trusted: bool) {
     if let Some(p @ ("none" | "friendly" | "pragmatic")) =
         user.get("personality").and_then(Tv::as_str)
     {
@@ -280,7 +370,7 @@ fn merge_user_table(base: &mut Tbl, user: &Tbl, writable: bool, allow_ext: bool)
         (user.get("features"), base.get_mut("features"))
     {
         for (k, v) in uf {
-            if v.is_bool() && !key_in_csv(k, FORBIDDEN_FEATURE_KEYS) {
+            if v.is_bool() && !key_in_csv(k, forb_keys(trusted)) {
                 df.insert(k.clone(), v.clone());
             }
         }
@@ -299,7 +389,13 @@ fn merge_user_table(base: &mut Tbl, user: &Tbl, writable: bool, allow_ext: bool)
     }
 }
 
-fn verify_rendered_toml(rendered: &str, base: &Tbl, writable: bool, allow_ext: bool) -> bool {
+fn verify_rendered_toml(
+    rendered: &str,
+    base: &Tbl,
+    writable: bool,
+    allow_ext: bool,
+    t: bool,
+) -> bool {
     let Ok(Tv::Table(p)) = toml::from_str::<Tv>(rendered) else {
         return false;
     };
@@ -320,9 +416,9 @@ fn verify_rendered_toml(rendered: &str, base: &Tbl, writable: bool, allow_ext: b
         && p.get("web_search")
             .is_none_or(|v| matches!(v.as_str(), Some("live" | "cached" | "disabled")))
         && bf.iter().all(|(k, v)| feat.get(k) == Some(v))
-        && feat.iter().all(|(k, v)| {
-            v.is_bool() && (bf.contains_key(k) || !key_in_csv(k, FORBIDDEN_FEATURE_KEYS))
-        })
+        && feat
+            .iter()
+            .all(|(k, v)| v.is_bool() && (bf.contains_key(k) || !key_in_csv(k, forb_keys(t))))
         && !["agents", "skills"]
             .iter()
             .filter_map(|k| p.get(*k))
@@ -356,25 +452,34 @@ pub fn build_native_shared_config(
     };
     let allow_ext =
         opts.effective_allow_external_ecosystem && opts.writable_native_mode && !roots.is_empty();
+    build_shared_config_inner(opts, roots, false, allow_ext, user_codex_config)
+}
+
+fn build_shared_config_inner(
+    opts: &EcosystemMergeOptions,
+    roots: Vec<PathBuf>,
+    trusted: bool,
+    allow_ext: bool,
+    user_codex_config: Option<&Path>,
+) -> Result<SanitizedEcosystemConfig, RuntimeError> {
+    let allow_ws = trusted || opts.writable_native_mode;
     let raw = user_codex_config.and_then(read_bounded_user_config);
     let user_config_fingerprint = raw.as_deref().and_then(|b| sha256_reader(&mut &b[..]).ok());
-    let base = base_kaya_table(opts, &roots)?;
+    let base = base_kaya_table(opts, &roots, trusted)?;
     let mut merged = base.clone();
     if let Some(Ok(Tv::Table(u))) = raw
         .as_deref()
         .and_then(|b| std::str::from_utf8(b).ok())
         .map(toml::from_str::<Tv>)
     {
-        merge_user_table(&mut merged, &u, opts.writable_native_mode, allow_ext);
+        merge_user_table(&mut merged, &u, allow_ws, allow_ext, trusted);
     }
     let config_toml = match toml::to_string(&Tv::Table(merged)).ok() {
-        Some(text) if verify_rendered_toml(&text, &base, opts.writable_native_mode, allow_ext) => {
-            text
-        }
+        Some(text) if verify_rendered_toml(&text, &base, allow_ws, allow_ext, trusted) => text,
         _ => {
             let fb = toml::to_string(&Tv::Table(base.clone()))
                 .map_err(|_| RuntimeError::LaunchFailed)?;
-            verify_rendered_toml(&fb, &base, opts.writable_native_mode, false)
+            verify_rendered_toml(&fb, &base, allow_ws, false, trusted)
                 .then_some(fb)
                 .ok_or(RuntimeError::LaunchFailed)?
         }
@@ -384,6 +489,23 @@ pub fn build_native_shared_config(
         user_config_fingerprint,
         authorized_writable_roots: roots,
     })
+}
+
+/// 生成 `TrustedNativeDirect` 桌面全能力共享主槽 `config.toml`（放行 `$HOME` 与任意合法目录，锁死 `kaya_gateway`）。
+pub fn build_trusted_native_shared_config(
+    opts: &EcosystemMergeOptions,
+    user_cfg: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<SanitizedEcosystemConfig, RuntimeError> {
+    validate_endpoint_and_model(opts.endpoint, &opts.wire_model)?;
+    let cwd = opts
+        .project_root
+        .as_deref()
+        .ok_or(RuntimeError::PermissionDenied)?;
+    let c = resolve_desktop_workspace_root(cwd, &opts.kaya_root, home)?;
+    let roots = Vec::from_iter(opts.writable_native_mode.then_some(c));
+    let ext = opts.effective_allow_external_ecosystem;
+    build_shared_config_inner(opts, roots, true, ext, user_cfg)
 }
 
 #[cfg(test)]

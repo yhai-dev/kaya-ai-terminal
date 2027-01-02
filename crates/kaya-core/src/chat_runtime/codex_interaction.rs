@@ -105,6 +105,69 @@ impl NativeTurnPreferences {
         self.permission_mode.rank() > CodexPermissionMode::AskWorkspace.rank()
             || self.allow_external_ecosystem
     }
+
+    /// 供 `UntrustedIsolated` 回合入口主动清洗提权偏好。
+    pub const fn sanitized_for_untrusted(self) -> Self {
+        Self {
+            permission_mode: CodexPermissionMode::ReadOnly,
+            allow_external_ecosystem: false,
+            ..self
+        }
+    }
+}
+/// 桌面 Chat 回合的 wire 显式分类（缺省时 fail-closed 归入 `UntrustedIsolated`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopTurnKind {
+    InteractiveUser,
+    GrantResume,
+    Scheduled,
+    UntrustedIsolated,
+}
+/// 桌面 Chat 回合唯一闭式强类型分类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DesktopTurnClass {
+    InteractiveUser,
+    GrantResume,
+    Scheduled,
+    UntrustedIsolated,
+}
+impl DesktopTurnClass {
+    pub const fn is_trusted(self) -> bool {
+        !matches!(self, Self::UntrustedIsolated)
+    }
+    pub const fn is_unattended(self) -> bool {
+        matches!(self, Self::Scheduled)
+    }
+}
+/// 解析桌面回合分类所需的全部信号（单一解析入口，杜绝调用方散落布尔组合）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DesktopTurnClassInput<'a> {
+    pub turn_kind: Option<DesktopTurnKind>,
+    pub host_turn: bool,
+    pub read_only_report: bool,
+    pub has_queue_item_ids: bool,
+    pub has_inline_optimize_attempt: bool,
+    pub has_interaction_notice: bool,
+    pub caller_window_label: Option<&'a str>,
+}
+/// 单一闭式桌面回合分类器（fail-closed）：仅 `"main"` 窗口且非消费不可信屏幕可进入受信任回合。
+pub fn resolve_desktop_turn_class(i: &DesktopTurnClassInput<'_>) -> DesktopTurnClass {
+    use {DesktopTurnClass as C, DesktopTurnKind as K};
+    if i.caller_window_label != Some("main")
+        || i.read_only_report
+        || i.has_queue_item_ids
+        || i.has_inline_optimize_attempt
+        || i.has_interaction_notice
+    {
+        return C::UntrustedIsolated;
+    }
+    match i.turn_kind {
+        Some(K::GrantResume) => C::GrantResume,
+        Some(K::Scheduled) => C::Scheduled,
+        Some(K::InteractiveUser) | None if !i.host_turn => C::InteractiveUser,
+        _ => C::UntrustedIsolated,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
