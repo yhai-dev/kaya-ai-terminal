@@ -1,5 +1,6 @@
 use crate::ipc::send_frame_with_fd;
 use crate::session::{HostSession, SpawnSpec};
+use crate::vt_state::EventSink;
 use kaya_pty_protocol::{
     ControlRequest as Req, ControlResponse as Resp, FrameKind, HostErrorCode as ErrCode, HostEvent,
     HostId, HostRole, HostSessionId, PaneId,
@@ -11,12 +12,162 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst},
-    mpsc, Arc,
+    mpsc, Arc, Weak,
 };
 use std::time::{Duration, Instant};
 
 /// 1 MiB raw cap (~4 MiB JSON worst-case < 8 MiB MAX_FRAME_BYTES).
 pub const MAX_RANGE_READ_BYTES: usize = 1024 * 1024;
+pub const PER_SESSION_EVENT_CAP: usize = 256;
+
+pub struct ConnUiGate {
+    pub session: Weak<HostSession>,
+    pub ui_id: AtomicU64,
+    pub attach_seq: AtomicU64,
+    pub min_live_seq: AtomicU64,
+    pub inflight: AtomicUsize,
+    pub overflow_dirty: AtomicBool,
+    pub detached: AtomicBool,
+    pub track_inflight: bool,
+}
+
+impl ConnUiGate {
+    fn new(s: &Arc<HostSession>, track_inflight: bool) -> Arc<Self> {
+        Arc::new(Self {
+            session: Arc::downgrade(s),
+            ui_id: Default::default(),
+            attach_seq: AtomicU64::new(u64::MAX),
+            min_live_seq: Default::default(),
+            inflight: Default::default(),
+            overflow_dirty: Default::default(),
+            detached: Default::default(),
+            track_inflight,
+        })
+    }
+
+    pub fn reserve(&self) -> bool {
+        !self.track_inflight
+            || self
+                .inflight
+                .fetch_update(SeqCst, SeqCst, |v| {
+                    (v < PER_SESSION_EVENT_CAP).then_some(v + 1)
+                })
+                .is_ok()
+    }
+
+    fn release(&self) {
+        if self.track_inflight {
+            let _ = self
+                .inflight
+                .fetch_update(SeqCst, SeqCst, |v| Some(v.saturating_sub(1)));
+        }
+    }
+
+    fn enqueue_resync(&self, tx: &mpsc::SyncSender<HostEvent>, uid: u64, ev: HostEvent) -> bool {
+        let seq = match &ev {
+            HostEvent::OutputChunk { host_seq, .. } => *host_seq,
+            _ => 0,
+        };
+        if tx.try_send(ev).is_ok() {
+            self.ui_id.store(uid, SeqCst);
+            self.min_live_seq.fetch_max(seq, SeqCst);
+            self.overflow_dirty.store(false, SeqCst);
+            true
+        } else {
+            self.release();
+            false
+        }
+    }
+
+    pub fn try_flush_resync(&self, ev_tx: &mpsc::SyncSender<HostEvent>) -> bool {
+        if self.detached.load(SeqCst) || !self.overflow_dirty.load(SeqCst) {
+            return true;
+        }
+        let Some(s) = self.session.upgrade() else {
+            self.detached.store(true, SeqCst);
+            self.overflow_dirty.store(false, SeqCst);
+            return true;
+        };
+        if self.inflight.load(SeqCst) > PER_SESSION_EVENT_CAP / 4 || !self.reserve() {
+            return false;
+        }
+        let uid = self.ui_id.load(SeqCst);
+        s.sync_ui_screen(
+            uid,
+            None,
+            || !self.detached.load(SeqCst) && self.overflow_dirty.load(SeqCst),
+            |id, ev| self.enqueue_resync(ev_tx, id, ev),
+        )
+        .unwrap_or_else(|| {
+            self.release();
+            if self.ui_id.load(SeqCst) == uid {
+                self.overflow_dirty.store(false, SeqCst);
+            }
+            true
+        })
+    }
+}
+
+pub type GateMap = HashMap<HostSessionId, Arc<ConnUiGate>>;
+pub type ConnGateMap = Mutex<GateMap>;
+
+pub fn after_writer_event(gates: &ConnGateMap, tx: &mpsc::SyncSender<HostEvent>, ev: &HostEvent) {
+    let dirty: Vec<_> = {
+        let g = gates.lock();
+        if let HostEvent::OutputChunk {
+            host_session_id,
+            host_seq,
+            ..
+        } = ev
+        {
+            if let Some(s) = g
+                .get(host_session_id)
+                .filter(|s| *host_seq > s.attach_seq.load(SeqCst))
+            {
+                s.release();
+            }
+        }
+        g.values()
+            .filter(|s| {
+                s.overflow_dirty.load(SeqCst)
+                    && !s.detached.load(SeqCst)
+                    && s.inflight.load(SeqCst) <= PER_SESSION_EVENT_CAP / 4
+            })
+            .cloned()
+            .collect()
+    };
+    for s in dirty {
+        let _ = s.try_flush_resync(tx);
+    }
+}
+
+pub(crate) fn make_ui_sink(tx: mpsc::SyncSender<HostEvent>, g: Arc<ConnUiGate>) -> EventSink {
+    Arc::new(move |ev| match (g.detached.load(SeqCst), &ev) {
+        (_, HostEvent::SessionExited { .. }) => true,
+        (true, _) => false,
+        (false, HostEvent::OutputChunk { host_seq, .. }) => {
+            if g.overflow_dirty.load(SeqCst) || *host_seq <= g.min_live_seq.load(SeqCst) {
+                return true;
+            }
+            let dirty = || {
+                g.overflow_dirty.store(true, SeqCst);
+                if g.track_inflight && g.inflight.load(SeqCst) <= PER_SESSION_EVENT_CAP / 4 {
+                    let _ = tx.try_send(HostEvent::Unknown);
+                }
+                true
+            };
+            if !g.reserve() {
+                return dirty();
+            }
+            match tx.try_send(ev) {
+                Ok(()) => true,
+                Err(mpsc::TrySendError::Full(_)) => (g.release(), dirty()).1,
+                Err(mpsc::TrySendError::Disconnected(_)) => (g.release(), false).1,
+            }
+        }
+        (false, _) => !matches!(tx.try_send(ev), Err(mpsc::TrySendError::Disconnected(_))),
+    })
+}
 
 pub struct HostServerConfig {
     pub host_id: HostId,
@@ -229,9 +380,45 @@ fn handle_shutdown_all(state: &Arc<ServerState>, timeout_ms: u64) -> Resp {
     Resp::ShutdownAck { closed_sessions }
 }
 
+fn by_id_healed(
+    state: &Arc<ServerState>,
+    attached: &GateMap,
+    id: &HostSessionId,
+    ev_tx: &mpsc::SyncSender<HostEvent>,
+) -> Result<Arc<HostSession>, ErrCode> {
+    let s = state.by_id(id)?;
+    if let Some(g) = attached.get(id) {
+        let _ = g.try_flush_resync(ev_tx);
+        if g.inflight.load(SeqCst) <= PER_SESSION_EVENT_CAP / 2 {
+            let sink = make_ui_sink(ev_tx.clone(), Arc::clone(g));
+            let _ = s.sync_ui_screen(
+                g.ui_id.load(SeqCst),
+                Some(sink),
+                || !g.detached.load(SeqCst),
+                |uid, ev| g.reserve() && g.enqueue_resync(ev_tx, uid, ev),
+            );
+        }
+    }
+    Ok(s)
+}
+
+fn retire_slot(
+    attached: &mut GateMap,
+    gates: Option<&Arc<ConnGateMap>>,
+    id: &HostSessionId,
+) -> Option<u64> {
+    let _ = gates.map(|m| m.lock().remove(id));
+    attached.remove(id).map(|g| {
+        g.detached.store(true, SeqCst);
+        g.ui_id.load(SeqCst)
+    })
+}
+
 fn eval_request(
     state: &Arc<ServerState>,
-    attached: &mut HashMap<HostSessionId, u64>,
+    attached: &mut GateMap,
+    conn_gates: Option<&Arc<ConnGateMap>>,
+    ev_tx: &mpsc::SyncSender<HostEvent>,
     req: Req,
 ) -> Result<(Resp, Option<OwnedFd>, bool), ErrCode> {
     let ok = (Resp::Ok, None, true);
@@ -259,8 +446,8 @@ fn eval_request(
         Req::DetachUi {
             host_session_id: id,
         } => {
-            if let Some((u, Ok(s))) = attached.remove(&id).map(|u| (u, state.by_id(&id))) {
-                s.detach_ui(u);
+            if let (Some(uid), Ok(s)) = (retire_slot(attached, conn_gates, &id), state.by_id(&id)) {
+                s.detach_ui(uid);
             }
             Ok(ok)
         }
@@ -269,7 +456,7 @@ fn eval_request(
             data,
             ..
         } => {
-            state.by_id(&id)?.write_input(&data)?;
+            by_id_healed(state, attached, &id, ev_tx)?.write_input(&data)?;
             Ok(ok)
         }
         Req::Resize {
@@ -277,7 +464,7 @@ fn eval_request(
             cols,
             rows,
         } => {
-            state.by_id(&id)?.resize(cols, rows)?;
+            by_id_healed(state, attached, &id, ev_tx)?.resize(cols, rows)?;
             Ok(ok)
         }
         Req::SetScrollbackPersistence {
@@ -313,7 +500,7 @@ fn eval_request(
         Req::CloseSession {
             host_session_id: id,
         } => {
-            attached.remove(&id);
+            let _ = retire_slot(attached, conn_gates, &id);
             let mut t = state.sessions.lock();
             t.retired_ids.insert(id.clone());
             let removed = t.by_id.remove(&id).inspect(|s| {
@@ -325,7 +512,13 @@ fn eval_request(
             }
             Ok(ok)
         }
-        Req::FlowCredit { .. } => Ok(ok),
+        Req::FlowCredit {
+            host_session_id: id,
+            ..
+        } => {
+            let _ = by_id_healed(state, attached, &id, ev_tx);
+            Ok(ok)
+        }
         Req::DetachClient => Ok((Resp::Ok, None, false)),
         Req::ShutdownAll { timeout_ms } => {
             Ok((handle_shutdown_all(state, timeout_ms), None, false))
@@ -337,7 +530,18 @@ fn eval_request(
 pub fn dispatch_request(
     state: &Arc<ServerState>,
     wl: &Mutex<UnixStream>,
-    attached: &mut HashMap<HostSessionId, u64>,
+    attached: &mut GateMap,
+    ev_tx: &mpsc::SyncSender<HostEvent>,
+    req: Req,
+) -> bool {
+    dispatch_request_with_gates(state, wl, attached, None, ev_tx, req)
+}
+
+pub fn dispatch_request_with_gates(
+    state: &Arc<ServerState>,
+    wl: &Mutex<UnixStream>,
+    attached: &mut GateMap,
+    conn_gates: Option<&Arc<ConnGateMap>>,
     ev_tx: &mpsc::SyncSender<HostEvent>,
     req: Req,
 ) -> bool {
@@ -384,14 +588,22 @@ pub fn dispatch_request(
             let Ok(s) = state.by_id(&id) else {
                 return send_err(wl, ErrCode::NotFound, "no session");
             };
-            let tx = ev_tx.clone();
-            let sink = Arc::new(move |ev| {
-                matches!(ev, HostEvent::SessionExited { .. }) || tx.try_send(ev).is_ok()
-            });
+            let gate = ConnUiGate::new(&s, conn_gates.is_some());
+            let sink = make_ui_sink(ev_tx.clone(), Arc::clone(&gate));
             let w = wl.lock();
-            let resp = match s.attach_ui(cols, rows, sink) {
-                Ok((ui_id, snap)) => {
-                    attached.insert(id.clone(), ui_id);
+            let (g_hook, id_hook) = (Arc::clone(&gate), id.clone());
+            let resp = match s.attach_ui_with_hook(cols, rows, sink, |ui_id, snap_seq| {
+                g_hook.ui_id.store(ui_id, SeqCst);
+                g_hook.attach_seq.store(snap_seq, SeqCst);
+                g_hook.min_live_seq.store(snap_seq, SeqCst);
+                if let Some(prev) = conn_gates.and_then(|g| g.lock().insert(id_hook, g_hook)) {
+                    prev.detached.store(true, SeqCst);
+                }
+            }) {
+                Ok((_, snap)) => {
+                    if let Some(prev) = attached.insert(id.clone(), gate) {
+                        prev.detached.store(true, SeqCst);
+                    }
                     Resp::AttachUiAck {
                         host_session_id: id,
                         snapshot_seq: snap.snapshot_seq,
@@ -405,7 +617,7 @@ pub fn dispatch_request(
             send_resp_locked(&w, &resp, None).is_ok()
         }
         other => {
-            let (resp, fd, keep) = eval_request(state, attached, other)
+            let (resp, fd, keep) = eval_request(state, attached, conn_gates, ev_tx, other)
                 .unwrap_or_else(|c| (err_resp(c, "request failed"), None, true));
             send_resp(wl, &resp, fd.as_ref().map(AsRawFd::as_raw_fd)).is_ok() && keep
         }

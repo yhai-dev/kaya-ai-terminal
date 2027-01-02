@@ -241,6 +241,7 @@ mod imp {
         let flags = send_flags(sock);
         let mut offset = 0usize;
         let mut pending_fd = fd;
+        let mut enobufs_dl: Option<Instant> = None;
         while offset < encoded.len() {
             let chunk = &encoded[offset..];
             let mut iov = libc::iovec {
@@ -267,8 +268,21 @@ mod imp {
             if n > 0 {
                 offset += n as usize;
                 pending_fd = None;
-            } else if n < 0 && std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
-                continue;
+                enobufs_dl = None;
+            } else if n < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() == ErrorKind::Interrupted {
+                    continue;
+                }
+                if err.raw_os_error() == Some(libc::ENOBUFS) {
+                    let dl =
+                        *enobufs_dl.get_or_insert_with(|| Instant::now() + Duration::from_secs(2));
+                    if Instant::now() < dl {
+                        std::thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                }
+                return Err(HostErrorCode::IoFatal);
             } else {
                 return Err(HostErrorCode::IoFatal);
             }

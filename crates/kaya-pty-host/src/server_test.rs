@@ -633,4 +633,559 @@ mod unix_tests {
         assert!(!reg_tok.exists());
         assert_eq!(std::fs::read(&reg_sock).unwrap(), b"do-not-delete");
     }
+
+    #[test]
+    fn server_shuts_down_stalled_client_socket_instead_of_half_open_zombie_and_preserves_sessions()
+    {
+        let host_id = HostId::parse("h-stall").unwrap();
+        struct WriteTimeoutReset(HostId);
+        impl Drop for WriteTimeoutReset {
+            fn drop(&mut self) {
+                crate::server::TEST_WRITE_TIMEOUT_BY_HOST
+                    .lock()
+                    .remove(&self.0);
+            }
+        }
+        let _reset = WriteTimeoutReset(host_id.clone());
+        crate::server::TEST_WRITE_TIMEOUT_BY_HOST
+            .lock()
+            .insert(host_id.clone(), Duration::from_millis(120));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = HostServer::start(HostServerConfig {
+            host_id: host_id.clone(),
+            binary_version: "1.2.0".into(),
+            binary_sha256: "e".repeat(64),
+            control_dir: tmp.path().join("ctrl"),
+            runtime_dir: tmp.path().join("rt"),
+            terminal_dir: tmp.path().join("term"),
+            idle_grace: Duration::from_secs(10),
+            initial_role: HostRole::Primary,
+        })
+        .unwrap();
+
+        let (c1, _) = connect_and_hello(&handle.socket_path, &handle.auth_token);
+        let rcvbuf: libc::c_int = 4096;
+        unsafe {
+            libc::setsockopt(
+                c1.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                (&rcvbuf as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+        let mut hs_ids = Vec::new();
+        for name in ["pane-noisy-w", "pane-idle-w"] {
+            send_req(
+                &c1,
+                &ControlRequest::CreateSession {
+                    pane_id: PaneId::parse(name).unwrap(),
+                    host_session_id: None,
+                    shell: "/bin/sh".into(),
+                    args: vec![],
+                    cwd: None,
+                    env: vec![],
+                    zdotdir_path: None,
+                    cols: 80,
+                    rows: 24,
+                    scrollback_enabled: false,
+                },
+            );
+            let hs = match recv_resp(&c1).0 {
+                ControlResponse::CreateSessionAck {
+                    host_session_id, ..
+                } => host_session_id,
+                other => panic!("unexpected create ack: {other:?}"),
+            };
+            send_req(
+                &c1,
+                &ControlRequest::AttachUi {
+                    host_session_id: hs.clone(),
+                    cols: 80,
+                    rows: 24,
+                },
+            );
+            assert!(matches!(
+                recv_resp(&c1).0,
+                ControlResponse::AttachUiAck { .. }
+            ));
+            hs_ids.push(hs);
+        }
+
+        // Trigger heavy output on pane-noisy-w while c1 stops reading; wait deterministically
+        // on a separate unattached control probe until >=64 KiB has entered run_reader_loop
+        // before waiting >120ms for pty-host-writer's write timeout to fire.
+        send_req(
+            &c1,
+            &ControlRequest::WriteInput {
+                host_session_id: hs_ids[0].clone(),
+                request_id: 1,
+                data: b"dd if=/dev/zero bs=32768 count=16 2>/dev/null | tr '\\0' 'W'\r".to_vec(),
+            },
+        );
+        assert_eq!(recv_resp(&c1).0, ControlResponse::Ok);
+        {
+            let (c_probe, _) = connect_and_hello(&handle.socket_path, &handle.auth_token);
+            let fence_dl = Instant::now() + Duration::from_secs(5);
+            let mut flooded = false;
+            while Instant::now() < fence_dl {
+                send_req(
+                    &c_probe,
+                    &ControlRequest::QueryScrollbackFence {
+                        host_session_id: hs_ids[0].clone(),
+                    },
+                );
+                if let ControlResponse::ScrollbackFenceAck { fence } = recv_resp(&c_probe).0 {
+                    if fence.enqueued_bytes >= 65_536 {
+                        flooded = true;
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                flooded,
+                "burst producer must enqueue >=64 KiB before stall window"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(240));
+
+        // Drain whatever buffered bytes remain before EOF; socket MUST hit actual EOF/broken-pipe
+        // (NEVER Timeout while staying half-open accepting new WriteInput RPCs with a dead writer!).
+        // Ignore EINVAL on macOS when peer already called shutdown(Shutdown::Both) before setsockopt.
+        let _ = c1.set_read_timeout(Some(Duration::from_millis(150)));
+        let mut saw_closed = false;
+        let dl = Instant::now() + Duration::from_millis(900);
+        while Instant::now() < dl {
+            match recv_frame_with_fd(&c1) {
+                Ok(Some(_)) | Err(HostErrorCode::Timeout) => continue,
+                Ok(None) | Err(_) => {
+                    saw_closed = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            saw_closed,
+            "stalled client socket must be shut down on writer failure instead of staying half-open"
+        );
+        // Any subsequent RPC on the shut-down c1 socket MUST fail instead of returning Ok.
+        let follow_payload = serde_json::to_vec(&ControlRequest::WriteInput {
+            host_session_id: hs_ids[1].clone(),
+            request_id: 99,
+            data: b"\r".to_vec(),
+        })
+        .unwrap();
+        let rpc_failed = send_frame_with_fd(&c1, FrameKind::ControlReq, &follow_payload, None)
+            .is_err()
+            || !matches!(recv_frame_with_fd(&c1), Ok(Some(_)));
+        assert!(
+            rpc_failed,
+            "subsequent RPC on shut-down client socket must fail immediately"
+        );
+        drop(c1);
+
+        // Fresh client c2 reconnects: both sessions survived and stream live output immediately.
+        crate::server::TEST_WRITE_TIMEOUT_BY_HOST
+            .lock()
+            .remove(&host_id);
+        let (c2, _) = connect_and_hello(&handle.socket_path, &handle.auth_token);
+        send_req(
+            &c2,
+            &ControlRequest::AttachUi {
+                host_session_id: hs_ids[1].clone(),
+                cols: 80,
+                rows: 24,
+            },
+        );
+        assert!(matches!(
+            recv_resp(&c2).0,
+            ControlResponse::AttachUiAck { .. }
+        ));
+        send_req(
+            &c2,
+            &ControlRequest::WriteInput {
+                host_session_id: hs_ids[1].clone(),
+                request_id: 2,
+                data: b"printf 'IDLE_RECOVERED_%s\\r\\n' 'OK'\r".to_vec(),
+            },
+        );
+        let (w_ack, _, mut evs) = recv_resp(&c2);
+        assert_eq!(w_ack, ControlResponse::Ok);
+        let dl2 = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < dl2
+            && !evs.iter().any(|e| {
+                matches!(
+                    e,
+                    HostEvent::OutputChunk { data, .. }
+                        if data.windows(17).any(|w| w == b"IDLE_RECOVERED_OK")
+                )
+            })
+        {
+            if let Ok(Some(f)) = recv_frame_with_fd(&c2) {
+                if f.kind == FrameKind::HostEvent {
+                    evs.push(serde_json::from_slice(&f.payload).unwrap());
+                }
+            }
+        }
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            HostEvent::OutputChunk { data, .. }
+                if data.windows(17).any(|w| w == b"IDLE_RECOVERED_OK")
+        )));
+        send_req(&c2, &ControlRequest::ShutdownAll { timeout_ms: 1500 });
+        let _ = recv_resp(&c2);
+        drop(c2);
+        handle.join();
+    }
+
+    #[test]
+    fn noisy_session_burst_does_not_detach_sibling_or_self_and_auto_resyncs_screen_after_drain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = HostServer::start(HostServerConfig {
+            host_id: HostId::parse("h-burst").unwrap(),
+            binary_version: "1.2.0".into(),
+            binary_sha256: "f".repeat(64),
+            control_dir: tmp.path().join("ctrl"),
+            runtime_dir: tmp.path().join("rt"),
+            terminal_dir: tmp.path().join("term"),
+            idle_grace: Duration::from_secs(10),
+            initial_role: HostRole::Primary,
+        })
+        .unwrap();
+
+        let (c1, _) = connect_and_hello(&handle.socket_path, &handle.auth_token);
+        let rcvbuf: libc::c_int = 4096;
+        unsafe {
+            libc::setsockopt(
+                c1.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                (&rcvbuf as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+        let mut hs_ids = Vec::new();
+        let mut init_snap_seq_a = 0u64;
+        for (idx, name) in ["pane-burst-a", "pane-quiet-b"].into_iter().enumerate() {
+            send_req(
+                &c1,
+                &ControlRequest::CreateSession {
+                    pane_id: PaneId::parse(name).unwrap(),
+                    host_session_id: None,
+                    shell: "/bin/sh".into(),
+                    args: vec![],
+                    cwd: None,
+                    env: vec![],
+                    zdotdir_path: None,
+                    cols: 80,
+                    rows: 24,
+                    scrollback_enabled: false,
+                },
+            );
+            let hs = match recv_resp(&c1).0 {
+                ControlResponse::CreateSessionAck {
+                    host_session_id, ..
+                } => host_session_id,
+                other => panic!("unexpected create ack: {other:?}"),
+            };
+            send_req(
+                &c1,
+                &ControlRequest::AttachUi {
+                    host_session_id: hs.clone(),
+                    cols: 80,
+                    rows: 24,
+                },
+            );
+            match recv_resp(&c1).0 {
+                ControlResponse::AttachUiAck { snapshot_seq, .. } => {
+                    if idx == 0 {
+                        init_snap_seq_a = snapshot_seq;
+                    }
+                }
+                other => panic!("unexpected attach ack: {other:?}"),
+            }
+            hs_ids.push(hs);
+        }
+
+        // Emit >1.6 MiB of 1 KiB lines via built-in awk (>=1,600 PTY master reads on macOS 1 KiB
+        // TTY quantum and >=400 on 4 KiB kernels, >> PER_SESSION_EVENT_CAP = 256) while c1 stays
+        // unread, and synchronize deterministically via QueryScrollbackFence on a separate probe
+        // socket instead of wall-clock sleep guessing.
+        send_req(
+            &c1,
+            &ControlRequest::WriteInput {
+                host_session_id: hs_ids[0].clone(),
+                request_id: 1,
+                data: b"awk 'BEGIN { p = sprintf(\"%01000d\", 0); for (i = 0; i < 1600; i++) printf \"BURST_%04d_%s\\n\", i, p; print \"BURST_FINAL_480\" }'\r".to_vec(),
+            },
+        );
+        assert_eq!(recv_resp(&c1).0, ControlResponse::Ok);
+        {
+            let (c_probe, _) = connect_and_hello(&handle.socket_path, &handle.auth_token);
+            let fence_dl = Instant::now() + Duration::from_secs(8);
+            let mut burst_ingested = false;
+            while Instant::now() < fence_dl {
+                send_req(
+                    &c_probe,
+                    &ControlRequest::QueryScrollbackFence {
+                        host_session_id: hs_ids[0].clone(),
+                    },
+                );
+                if let ControlResponse::ScrollbackFenceAck { fence } = recv_resp(&c_probe).0 {
+                    if fence.enqueued_bytes >= 1_600_000 && (fence.reader_busy_seq & 1) == 0 {
+                        burst_ingested = true;
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                burst_ingested,
+                "burst producer must finish ingesting >=1.6 MiB and drain PTY reader before c1 resumes reading"
+            );
+        }
+
+        // Now send input to quiet sibling pane-quiet-b AND drain all events from both panes.
+        let mut all_events = Vec::new();
+        send_req(
+            &c1,
+            &ControlRequest::WriteInput {
+                host_session_id: hs_ids[1].clone(),
+                request_id: 2,
+                data: b"printf 'QUIET_SIBLING_%s\\r\\n' 'INTACT'\r".to_vec(),
+            },
+        );
+        let (r_quiet, _, evs_q) = recv_resp(&c1);
+        assert_eq!(r_quiet, ControlResponse::Ok);
+        all_events.extend(evs_q);
+
+        // Drain until both BURST_FINAL_480 (via resync/live) and QUIET_SIBLING_INTACT arrive,
+        // asserting BOTH host_seq gap (per-session quota drop) AND vt100 screen resync chunk!
+        c1.set_read_timeout(Some(Duration::from_millis(120)))
+            .unwrap();
+        let mut vt_a = vt100::Parser::new(24, 80, 100);
+        let mut vt_b = vt100::Parser::new(24, 80, 100);
+        let mut last_seq_a = init_snap_seq_a;
+        let saw_seq_gap = std::cell::Cell::new(false);
+        let saw_resync_frame = std::cell::Cell::new(false);
+        let apply_evs = |evs: &[HostEvent],
+                         vt_a: &mut vt100::Parser,
+                         vt_b: &mut vt100::Parser,
+                         last_a: &mut u64| {
+            for e in evs {
+                if let HostEvent::OutputChunk {
+                    host_session_id,
+                    host_seq,
+                    data,
+                    ..
+                } = e
+                {
+                    if host_session_id == &hs_ids[0] {
+                        assert!(
+                            *host_seq > *last_a,
+                            "host_seq on burst pane must remain strictly monotonic ({host_seq} <= {last_a})"
+                        );
+                        if *last_a > 0 && *host_seq > *last_a + 1 {
+                            saw_seq_gap.set(true);
+                        }
+                        if data.starts_with(b"\x1b[?1049l") || data.starts_with(b"\x1b[?1049h") {
+                            saw_resync_frame.set(true);
+                        }
+                        *last_a = *host_seq;
+                        vt_a.process(data);
+                    } else if host_session_id == &hs_ids[1] {
+                        vt_b.process(data);
+                    }
+                }
+            }
+        };
+        apply_evs(&all_events, &mut vt_a, &mut vt_b, &mut last_seq_a);
+
+        let dl = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < dl
+            && (!vt_a.screen().contents().contains("BURST_FINAL_480")
+                || !vt_b.screen().contents().contains("QUIET_SIBLING_INTACT")
+                || !saw_resync_frame.get())
+        {
+            if let Ok(Some(f)) = recv_frame_with_fd(&c1) {
+                if f.kind == FrameKind::HostEvent {
+                    let ev: HostEvent = serde_json::from_slice(&f.payload).unwrap();
+                    apply_evs(
+                        std::slice::from_ref(&ev),
+                        &mut vt_a,
+                        &mut vt_b,
+                        &mut last_seq_a,
+                    );
+                }
+            }
+        }
+        assert!(
+            vt_b.screen().contents().contains("QUIET_SIBLING_INTACT"),
+            "quiet sibling tab must never be detached by noisy tab burst"
+        );
+        assert!(
+            saw_seq_gap.get(),
+            "burst pane must hit per-session 256-slot quota and skip intermediate host_seq"
+        );
+        assert!(
+            saw_resync_frame.get(),
+            "burst pane must receive vt100 screen resync frame after backlog drains"
+        );
+        assert!(
+            vt_a.screen().contents().contains("BURST_FINAL_480"),
+            "noisy tab must auto-resync final screen state after queue drains without manual AttachUi"
+        );
+
+        // Verify pane-burst-a is STILL attached and echoes subsequent interactive input live!
+        c1.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        send_req(
+            &c1,
+            &ControlRequest::WriteInput {
+                host_session_id: hs_ids[0].clone(),
+                request_id: 3,
+                data: b"printf 'POST_BURST_%s\\r\\n' 'LIVE'\r".to_vec(),
+            },
+        );
+        let (r_post, _, evs_post) = recv_resp(&c1);
+        assert_eq!(r_post, ControlResponse::Ok);
+        apply_evs(&evs_post, &mut vt_a, &mut vt_b, &mut last_seq_a);
+        let dl2 = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < dl2 && !vt_a.screen().contents().contains("POST_BURST_LIVE") {
+            if let Ok(Some(f)) = recv_frame_with_fd(&c1) {
+                if f.kind == FrameKind::HostEvent {
+                    let ev: HostEvent = serde_json::from_slice(&f.payload).unwrap();
+                    apply_evs(
+                        std::slice::from_ref(&ev),
+                        &mut vt_a,
+                        &mut vt_b,
+                        &mut last_seq_a,
+                    );
+                }
+            }
+        }
+        assert!(
+            vt_a.screen().contents().contains("POST_BURST_LIVE"),
+            "noisy tab must continue streaming subsequent interactive output live"
+        );
+
+        // Explicit DetachUi must never be mistakenly auto-rebound by WriteInput.
+        send_req(
+            &c1,
+            &ControlRequest::DetachUi {
+                host_session_id: hs_ids[0].clone(),
+            },
+        );
+        assert_eq!(recv_resp(&c1).0, ControlResponse::Ok);
+        send_req(
+            &c1,
+            &ControlRequest::WriteInput {
+                host_session_id: hs_ids[0].clone(),
+                request_id: 4,
+                data: b"printf 'DETACHED_%s\\r\\n' 'SILENT'\r".to_vec(),
+            },
+        );
+        let (r_det, _, evs_det) = recv_resp(&c1);
+        assert_eq!(r_det, ControlResponse::Ok);
+        let _ = c1.set_read_timeout(Some(Duration::from_millis(150)));
+        let mut leaked_after_detach = evs_det.iter().any(|e| {
+            matches!(e, HostEvent::OutputChunk { host_session_id, .. } if host_session_id == &hs_ids[0])
+        });
+        while let Ok(Some(f)) = recv_frame_with_fd(&c1) {
+            if f.kind == FrameKind::HostEvent {
+                let ev: HostEvent = serde_json::from_slice(&f.payload).unwrap();
+                if matches!(ev, HostEvent::OutputChunk { ref host_session_id, .. } if host_session_id == &hs_ids[0])
+                {
+                    leaked_after_detach = true;
+                }
+            }
+        }
+        assert!(
+            !leaked_after_detach,
+            "explicit DetachUi must never be auto-rebound by WriteInput"
+        );
+
+        // Single-UI takeover by c2 must never be auto-rebound back to c1 when c1 sends WriteInput.
+        c1.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        send_req(
+            &c1,
+            &ControlRequest::AttachUi {
+                host_session_id: hs_ids[0].clone(),
+                cols: 80,
+                rows: 24,
+            },
+        );
+        assert!(matches!(
+            recv_resp(&c1).0,
+            ControlResponse::AttachUiAck { .. }
+        ));
+        let (c2, _) = connect_and_hello(&handle.socket_path, &handle.auth_token);
+        send_req(
+            &c2,
+            &ControlRequest::AttachUi {
+                host_session_id: hs_ids[0].clone(),
+                cols: 80,
+                rows: 24,
+            },
+        );
+        assert!(matches!(
+            recv_resp(&c2).0,
+            ControlResponse::AttachUiAck { .. }
+        ));
+        send_req(
+            &c1,
+            &ControlRequest::WriteInput {
+                host_session_id: hs_ids[0].clone(),
+                request_id: 5,
+                data: b"printf 'TAKEOVER_%s\\r\\n' 'C2_ONLY'\r".to_vec(),
+            },
+        );
+        let (r_take, _, evs_c1_take) = recv_resp(&c1);
+        assert_eq!(r_take, ControlResponse::Ok);
+        let _ = c1.set_read_timeout(Some(Duration::from_millis(120)));
+        let mut c1_saw_takeover = evs_c1_take.iter().any(|e| {
+            matches!(e, HostEvent::OutputChunk { host_session_id, data, .. }
+                if host_session_id == &hs_ids[0] && data.windows(16).any(|w| w == b"TAKEOVER_C2_ONLY"))
+        });
+        while let Ok(Some(f)) = recv_frame_with_fd(&c1) {
+            if f.kind == FrameKind::HostEvent {
+                let ev: HostEvent = serde_json::from_slice(&f.payload).unwrap();
+                if matches!(ev, HostEvent::OutputChunk { ref host_session_id, ref data, .. }
+                    if host_session_id == &hs_ids[0] && data.windows(16).any(|w| w == b"TAKEOVER_C2_ONLY"))
+                {
+                    c1_saw_takeover = true;
+                }
+            }
+        }
+        assert!(
+            !c1_saw_takeover,
+            "old client c1 must never steal back UI stream after c2 single-UI takeover"
+        );
+        let mut c2_saw_takeover = false;
+        let dl3 = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < dl3 && !c2_saw_takeover {
+            if let Ok(Some(f)) = recv_frame_with_fd(&c2) {
+                if f.kind == FrameKind::HostEvent {
+                    let ev: HostEvent = serde_json::from_slice(&f.payload).unwrap();
+                    if matches!(ev, HostEvent::OutputChunk { ref host_session_id, ref data, .. }
+                        if host_session_id == &hs_ids[0] && data.windows(16).any(|w| w == b"TAKEOVER_C2_ONLY"))
+                    {
+                        c2_saw_takeover = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            c2_saw_takeover,
+            "new client c2 must receive output after single-UI takeover"
+        );
+        drop(c2);
+        c1.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+
+        send_req(&c1, &ControlRequest::ShutdownAll { timeout_ms: 1500 });
+        let _ = recv_resp(&c1);
+        drop(c1);
+        handle.join();
+    }
 }

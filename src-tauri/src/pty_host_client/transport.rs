@@ -263,15 +263,25 @@ pub(crate) fn send_frame(
     let flags = 0;
 
     let mut off = 0usize;
+    let mut enobufs_dl: Option<Instant> = None;
     while off < encoded.len() {
         let chunk = &encoded[off..];
         let n = unsafe { libc::send(sock, chunk.as_ptr().cast(), chunk.len(), flags) };
         if n > 0 {
             off += n as usize;
+            enobufs_dl = None;
         } else if n < 0 {
-            let k = std::io::Error::last_os_error().kind();
+            let err = std::io::Error::last_os_error();
+            let k = err.kind();
             if k == ErrorKind::Interrupted {
                 continue;
+            }
+            if err.raw_os_error() == Some(libc::ENOBUFS) {
+                let dl = *enobufs_dl.get_or_insert_with(|| Instant::now() + Duration::from_secs(2));
+                if Instant::now() < dl {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
             }
             if off == 0 && matches!(k, ErrorKind::WouldBlock | ErrorKind::TimedOut) {
                 return Err(HostErrorCode::Timeout);

@@ -1108,4 +1108,193 @@ mod unix_tests {
         ));
         assert_eq!(read_resp(&cli1).0, ControlResponse::Ok);
     }
+
+    #[test]
+    fn gate_monotonic_seq_filter_takeover_dirty_clear_and_auto_detached_full_queue_rebind_recovery()
+    {
+        use crate::server_dispatch::{dispatch_request_with_gates, ConnGateMap};
+        use kaya_pty_protocol::ScrollbackOffset;
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state = make_state(tmp.path());
+        let (srv1, cli1) = UnixStream::pair().unwrap();
+        let (srv2, cli2) = UnixStream::pair().unwrap();
+        cli1.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        cli2.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let (wl1, wl2) = (Mutex::new(srv1), Mutex::new(srv2));
+        // Capacity-1 event queue for c1 to deterministically exercise full-queue rollback & drain.
+        let (ev_tx1, ev_rx1) = mpsc::sync_channel::<HostEvent>(1);
+        let (ev_tx2, _ev_rx2) = mpsc::sync_channel::<HostEvent>(16);
+        let gates1: Arc<ConnGateMap> = Arc::new(Mutex::new(HashMap::new()));
+        let gates2: Arc<ConnGateMap> = Arc::new(Mutex::new(HashMap::new()));
+        let (mut att1, mut att2) = (HashMap::new(), HashMap::new());
+        let hs = HostSessionId::parse("hs-gate-r2").unwrap();
+
+        assert!(dispatch_request_with_gates(
+            &state,
+            &wl1,
+            &mut att1,
+            Some(&gates1),
+            &ev_tx1,
+            ControlRequest::CreateSession {
+                pane_id: PaneId::parse("pane-gate-r2").unwrap(),
+                host_session_id: Some(hs.clone()),
+                shell: "/bin/sh".into(),
+                args: vec![],
+                cwd: None,
+                env: vec![],
+                zdotdir_path: None,
+                cols: 80,
+                rows: 24,
+                scrollback_enabled: false,
+            }
+        ));
+        assert!(matches!(
+            read_resp(&cli1).0,
+            ControlResponse::CreateSessionAck { .. }
+        ));
+        assert!(dispatch_request_with_gates(
+            &state,
+            &wl1,
+            &mut att1,
+            Some(&gates1),
+            &ev_tx1,
+            ControlRequest::AttachUi {
+                host_session_id: hs.clone(),
+                cols: 80,
+                rows: 24,
+            }
+        ));
+        assert!(matches!(
+            read_resp(&cli1).0,
+            ControlResponse::AttachUiAck { .. }
+        ));
+        while ev_rx1.try_recv().is_ok() {}
+
+        let g1 = Arc::clone(att1.get(&hs).unwrap());
+        let uid_init = g1.ui_id.load(SeqCst);
+        let sess = state.sessions.lock().by_id.get(&hs).cloned().unwrap();
+
+        // [B3] Simulate auto-detach of uid_init while ev_tx1 is FULL (1 dummy event occupying cap=1):
+        // FlowCredit calls by_id_healed -> rebind enqueue fails -> must rollback next_ui_id so that
+        // after draining ev_rx1, a subsequent FlowCredit succeeds in rebinding to uid_init + 1!
+        sess.detach_ui(uid_init);
+        ev_tx1
+            .try_send(HostEvent::OutputChunk {
+                host_session_id: hs.clone(),
+                host_seq: 999_999,
+                data: b"OCCUPY".to_vec(),
+                offset: ScrollbackOffset::default(),
+            })
+            .unwrap();
+        assert!(dispatch_request_with_gates(
+            &state,
+            &wl1,
+            &mut att1,
+            Some(&gates1),
+            &ev_tx1,
+            ControlRequest::FlowCredit {
+                host_session_id: hs.clone(),
+                frames: 1,
+                bytes: 16,
+            }
+        ));
+        assert_eq!(read_resp(&cli1).0, ControlResponse::Ok);
+        assert_eq!(
+            g1.ui_id.load(SeqCst),
+            uid_init,
+            "full-queue rebind failure must not advance gate.ui_id or corrupt next_ui_id"
+        );
+        // Drain occupying item and retry FlowCredit -> rebind now succeeds!
+        let _ = ev_rx1.try_recv();
+        assert!(dispatch_request_with_gates(
+            &state,
+            &wl1,
+            &mut att1,
+            Some(&gates1),
+            &ev_tx1,
+            ControlRequest::FlowCredit {
+                host_session_id: hs.clone(),
+                frames: 1,
+                bytes: 16,
+            }
+        ));
+        assert_eq!(read_resp(&cli1).0, ControlResponse::Ok);
+        assert_eq!(
+            g1.ui_id.load(SeqCst),
+            uid_init + 1,
+            "retry after queue drain must cleanly rebind to uid_init + 1"
+        );
+        let resync_ev = ev_rx1.try_recv().expect("rebind must enqueue resync chunk");
+        let resync_seq = match resync_ev {
+            HostEvent::OutputChunk { host_seq, .. } => host_seq,
+            other => panic!("expected resync OutputChunk, got {other:?}"),
+        };
+        g1.inflight.store(0, SeqCst);
+
+        // [B1] Stale OutputChunk with host_seq <= min_live_seq after overflow_dirty clears MUST be
+        // dropped without entering ev_rx1, whereas host_seq > min_live_seq passes through!
+        g1.min_live_seq.store(resync_seq + 50, SeqCst);
+        g1.overflow_dirty.store(false, SeqCst);
+        let sink = crate::server_dispatch::make_ui_sink(ev_tx1.clone(), Arc::clone(&g1));
+        assert!(sink(HostEvent::OutputChunk {
+            host_session_id: hs.clone(),
+            host_seq: resync_seq + 50,
+            data: b"STALE_PRE_RESYNC".to_vec(),
+            offset: ScrollbackOffset::default(),
+        }));
+        assert!(
+            ev_rx1.try_recv().is_err(),
+            "stale chunk with host_seq <= min_live_seq must never enter ev_tx"
+        );
+        assert!(sink(HostEvent::OutputChunk {
+            host_session_id: hs.clone(),
+            host_seq: resync_seq + 51,
+            data: b"FRESH_POST_RESYNC".to_vec(),
+            offset: ScrollbackOffset::default(),
+        }));
+        assert!(matches!(
+            ev_rx1.try_recv(),
+            Ok(HostEvent::OutputChunk { host_seq, .. }) if host_seq == resync_seq + 51
+        ));
+        g1.inflight.store(0, SeqCst);
+
+        // [B2] Single-UI takeover by c2 while c1 gate has overflow_dirty == true:
+        // calling try_flush_resync on c1 gate MUST clear c1.overflow_dirty to false!
+        g1.overflow_dirty.store(true, SeqCst);
+        assert!(dispatch_request_with_gates(
+            &state,
+            &wl2,
+            &mut att2,
+            Some(&gates2),
+            &ev_tx2,
+            ControlRequest::AttachUi {
+                host_session_id: hs.clone(),
+                cols: 80,
+                rows: 24,
+            }
+        ));
+        assert!(matches!(
+            read_resp(&cli2).0,
+            ControlResponse::AttachUiAck { .. }
+        ));
+        assert!(g1.try_flush_resync(&ev_tx1));
+        assert!(
+            !g1.overflow_dirty.load(SeqCst),
+            "superseded c1 gate must clear overflow_dirty so writer loop stops polling it"
+        );
+
+        assert!(dispatch_request_with_gates(
+            &state,
+            &wl2,
+            &mut att2,
+            Some(&gates2),
+            &ev_tx2,
+            ControlRequest::CloseSession {
+                host_session_id: hs,
+            }
+        ));
+        assert_eq!(read_resp(&cli2).0, ControlResponse::Ok);
+    }
 }
