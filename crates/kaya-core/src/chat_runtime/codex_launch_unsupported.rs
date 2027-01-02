@@ -5,7 +5,7 @@ use std::path::Path;
 
 use tokio::process::{Child, Command};
 
-use super::{SentinelReadEnd, SidecarLaunchPolicy};
+use super::{ReclaimTimeouts, SentinelReadEnd, SidecarLaunchPolicy};
 use crate::chat_runtime::RuntimeError;
 use crate::process::identity::ProcessIdentity;
 
@@ -34,6 +34,18 @@ pub(crate) fn tree_identities_checked(
     _anchor: ProcessIdentity,
     _fork_denied_by_sandbox: bool,
 ) -> Result<Vec<ProcessIdentity>, RuntimeError> {
+    Err(RuntimeError::PlatformUnsupported)
+}
+
+#[allow(dead_code)]
+pub(crate) async fn reclaim_tree_with_timeouts(
+    _: ProcessIdentity,
+    _: &mut Vec<ProcessIdentity>,
+    _: &mut Child,
+    _: Option<&SentinelReadEnd>,
+    _: bool,
+    _: ReclaimTimeouts,
+) -> Result<(), RuntimeError> {
     Err(RuntimeError::PlatformUnsupported)
 }
 

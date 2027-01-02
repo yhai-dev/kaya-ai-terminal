@@ -1,18 +1,35 @@
 // crates/kaya-core/src/llm/tools/list_dir.rs
 
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::chat_runtime::codex_ecosystem_config::is_protected_host_control_path;
 use crate::llm::locale::Locale;
 use crate::llm::policy::{
     sensitive_relative_path_for, OsFlavor, PolicyContext, CREDENTIAL_DIR_RELS,
 };
 use crate::llm::scrub::{scrub_text, ScrubLevel};
-use crate::llm::tool_registry::{Tool, ToolError, ToolResult};
+use crate::llm::tool_registry::{DeniedStage, Tool, ToolError, ToolResult};
+
+/// `list_dir` 跨端访问策略物理分片：IM/CLI/隔离态锁定 `LegacySandbox`，桌面可信回合启用 `DesktopNative`。
+#[derive(Clone)]
+pub enum ListDirAccessPolicy {
+    LegacySandbox(PolicyContext),
+    DesktopNative {
+        kaya_root: PathBuf,
+        user_home: Option<PathBuf>,
+    },
+}
+
+/// 携带显式 `ListDirAccessPolicy` 的目录枚举工具（保持旧 `ListDirTool` 结构体零破坏）。
+pub struct PolicyListDirTool {
+    pub policy: ListDirAccessPolicy,
+    pub scrub_level: std::sync::Arc<tokio::sync::Mutex<ScrubLevel>>,
+}
 
 /// list_dir tool — list files in a directory.
 ///
@@ -64,6 +81,114 @@ pub struct ListDirTool {
 #[derive(Deserialize)]
 struct Args {
     path: String,
+}
+
+#[async_trait]
+impl Tool for PolicyListDirTool {
+    fn name(&self) -> &str {
+        "list_dir"
+    }
+    fn description(&self, locale: Locale) -> Cow<'_, str> {
+        match &self.policy {
+            ListDirAccessPolicy::LegacySandbox(ctx) => {
+                let t = ListDirTool { policy_context: ctx.clone(), scrub_level: self.scrub_level.clone() };
+                Cow::Owned(t.description(locale).into_owned())
+            }
+            ListDirAccessPolicy::DesktopNative { .. } => Cow::Borrowed(
+                "List files and subdirectories in any readable absolute local directory. \
+                 Read-only (returns entry names only). Kaya host control directories and \
+                 credential directories (.ssh, .aws, .gnupg, .kube, Keychains, etc.) remain blocked.",
+            ),
+        }
+    }
+    fn parameters_schema(&self, _locale: Locale) -> Value {
+        json!({"type": "object", "properties": {"path": {"type": "string", "description": "Absolute path to the directory"}}, "required": ["path"]})
+    }
+    async fn execute(
+        &self,
+        args: Value,
+        abort_rx: tokio::sync::watch::Receiver<bool>,
+        locale: Locale,
+    ) -> Result<ToolResult, ToolError> {
+        let (kaya, home) = match &self.policy {
+            ListDirAccessPolicy::LegacySandbox(ctx) => {
+                let t = ListDirTool {
+                    policy_context: ctx.clone(),
+                    scrub_level: self.scrub_level.clone(),
+                };
+                return t.execute(args, abort_rx, locale).await;
+            }
+            ListDirAccessPolicy::DesktopNative {
+                kaya_root,
+                user_home,
+            } => (kaya_root.clone(), user_home.clone()),
+        };
+        let args: Args =
+            serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+        if args.path.is_empty()
+            || !Path::new(&args.path).is_absolute()
+            || args.path.bytes().any(|b| b < 0x20 || b == 0x7f)
+        {
+            return Err(ToolError::InvalidArgs(
+                "list_dir: path must be a valid absolute path".into(),
+            ));
+        }
+        let raw = args.path;
+        let entries =
+            tokio::task::spawn_blocking(move || desktop_read_dir(&raw, &kaya, home.as_deref()))
+                .await
+                .map_err(|e| ToolError::Execution(format!("list_dir: join error: {e}")))??;
+        let scrubbed = scrub_text(&entries.join("\n"), *self.scrub_level.lock().await);
+        Ok(ToolResult {
+            output: scrubbed.text,
+            metadata: Some(
+                json!({"count": entries.len(), "hadRedactions": scrubbed.had_redactions}),
+            ),
+        })
+    }
+}
+
+fn desktop_read_dir(raw: &str, kaya: &Path, home: Option<&Path>) -> Result<Vec<String>, ToolError> {
+    let canonical = Path::new(raw)
+        .canonicalize()
+        .map_err(|_| ToolError::Execution(format!("list_dir: cannot resolve path '{raw}'")))?;
+    let norm = |p: &Path| {
+        let r = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        if cfg!(target_os = "macos") {
+            PathBuf::from(r.to_string_lossy().to_lowercase())
+        } else {
+            r
+        }
+    };
+    let is_k =
+        |s: &str| s == ".kaya" || (cfg!(target_os = "macos") && s.eq_ignore_ascii_case(".kaya"));
+    let derived = kaya
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| is_k(s))
+        .and_then(|_| kaya.parent());
+    let is_cred = home.or(derived).is_some_and(|h| {
+        let (cp, hr) = (norm(&canonical), norm(h));
+        CREDENTIAL_DIR_RELS.iter().any(|rel| {
+            let dir = hr.join(if cfg!(target_os = "macos") {
+                rel.to_lowercase()
+            } else {
+                (*rel).into()
+            });
+            cp == dir || cp.starts_with(&dir)
+        })
+    });
+    if is_protected_host_control_path(&canonical, kaya, home) || is_cred {
+        return Err(ToolError::Denied {
+            stage: DeniedStage::Policy,
+            reason: "list_dir: protected Kaya host control or credential directory".into(),
+        });
+    }
+    let read = std::fs::read_dir(&canonical)
+        .map_err(|e| ToolError::Execution(format!("list_dir: cannot read '{raw}': {e}")))?;
+    Ok(read
+        .filter_map(|e| e.ok()?.file_name().to_str().map(String::from))
+        .collect())
 }
 
 #[async_trait]
@@ -675,3 +800,7 @@ mod tests {
         assert_eq!(r.metadata.unwrap()["hadRedactions"], json!(true));
     }
 }
+
+#[cfg(test)]
+#[path = "list_dir_desktop_test.rs"]
+mod desktop_tests;

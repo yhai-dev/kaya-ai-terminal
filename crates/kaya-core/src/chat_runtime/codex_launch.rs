@@ -11,6 +11,7 @@
 //!   `KAYA_CODEX_GATEWAY_TOKEN` 启动前校验 `kayacp_` + 64 位小写 hex 形状；
 //! - `Debug` 与错误码严格零内容（不输出 token、本机路径、`config.toml` 正文或 stderr）。
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{Read, Write};
@@ -30,9 +31,10 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 
 use crate::chat_runtime::codex_ecosystem_config::{
-    build_native_shared_config, resolve_authorized_project_root, validate_endpoint_and_model,
-    EcosystemMergeOptions,
+    build_native_shared_config, build_trusted_native_shared_config, is_protected_host_control_path,
+    resolve_authorized_project_root, validate_endpoint_and_model, EcosystemMergeOptions,
 };
+use crate::chat_runtime::codex_native_guard::TrustIsolationTier;
 use crate::chat_runtime::RuntimeError;
 use crate::gateway::consumer_capability::validate_production_token;
 use crate::process::identity::ProcessIdentity;
@@ -58,6 +60,37 @@ pub(crate) mod codex_launch_unsupported;
 use codex_launch_macos as platform;
 #[cfg(not(target_os = "macos"))]
 use codex_launch_unsupported as platform;
+
+/// 进程树回收四阶段超时预算（供 sidecar 回收与桌面 `DesktopShellTool` 共享）。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReclaimTimeouts {
+    pub(crate) eof_drain: Duration,
+    pub(crate) sigterm_grace: Duration,
+    pub(crate) sigkill_reap: Duration,
+    pub(crate) poll_interval: Duration,
+}
+impl ReclaimTimeouts {
+    const fn ms(eof: u64, term: u64, kill: u64) -> Self {
+        let m = Duration::from_millis;
+        Self {
+            eof_drain: m(eof),
+            sigterm_grace: m(term),
+            sigkill_reap: m(kill),
+            poll_interval: m(25),
+        }
+    }
+    pub(crate) const DEFAULT: Self = Self::ms(2_000, 2_000, 5_000);
+    /// 桌面 `DesktopShellTool` 短超时回收预算（总计 ≤ 2.5s < 3s < `TOOL_SETTLE_TIMEOUT = 5s`）。
+    #[allow(dead_code)]
+    pub(crate) const DESKTOP_SHELL: Self = Self::ms(500, 500, 1_500);
+}
+#[cfg(target_os = "macos")]
+#[allow(unused_imports)]
+pub(crate) use codex_launch_macos::escape_sbpl_literal;
+#[allow(unused_imports)]
+pub(crate) use platform::{
+    identity_started_at, kill_best_effort, reclaim_tree_with_timeouts, tree_identities_checked,
+};
 
 /// 生产 sidecar 注入本地网关短期 capability token 的环境变量名。
 pub const PROD_GATEWAY_TOKEN_ENV: &str = "KAYA_CODEX_GATEWAY_TOKEN";
@@ -908,26 +941,51 @@ pub enum LaunchIsolationMode {
     NativeDirect,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct NativeLaunchRequest {
     pub isolation_mode: LaunchIsolationMode,
     pub allow_external_ecosystem: bool,
     pub user_codex_config: Option<PathBuf>,
     pub user_home: Option<PathBuf>,
+    pub trusted_native_direct: bool,
+    pub writable_native_mode: bool,
+    pub desktop_env_snapshot: Option<Arc<HashMap<String, String>>>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct NativeLaunchState {
     isolation_mode: LaunchIsolationMode,
+    trusted_native_direct: bool,
     cli_override_args: Vec<String>,
     authorized_writable_roots: Vec<PathBuf>,
     read_only_workspace_root: Option<PathBuf>,
     user_config_fingerprint: Option<String>,
     native_user_home: Option<PathBuf>,
+    native_tmpdir: Option<PathBuf>,
+    desktop_env_snapshot: Option<Arc<HashMap<String, String>>>,
 }
 
 const NATIVE_ENV_ALLOW: &str = "USER,LOGNAME,SHELL,LANG,LC_ALL,LC_CTYPE,TERM,COLORTERM,SSH_AUTH_SOCK,XDG_CONFIG_HOME,XDG_CACHE_HOME,XDG_DATA_HOME";
-const NATIVE_FALLBACK_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+const NATIVE_FALLBACK_PATH: &str =
+    "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// 按 `TrustIsolationTier` 生成最高优先级 CLI `-c` 覆盖参数：`TrustedNativeDirect` 允许空根只读、开放网络与 `/tmp` 且锁死 `kaya_gateway`。
+pub fn native_cli_override_args_for_tier(
+    endpoint: SocketAddr,
+    wire_model: &str,
+    mode: LaunchIsolationMode,
+    tier: TrustIsolationTier,
+    allow_ext: bool,
+    roots: &[PathBuf],
+) -> Result<Vec<String>, RuntimeError> {
+    if tier == TrustIsolationTier::UntrustedIsolatedSeatbelt {
+        return native_cli_override_args(endpoint, wire_model, mode, allow_ext, roots);
+    }
+    if mode != LaunchIsolationMode::NativeDirect {
+        return Err(RuntimeError::PermissionDenied);
+    }
+    build_native_cli_args(endpoint, wire_model, mode, true, allow_ext, roots)
+}
 
 /// 生成原生共享主槽启动期最高优先级 CLI `-c` 覆盖参数，防止任何配置文件漂移网关/审批/外部生态。
 pub fn native_cli_override_args(
@@ -937,12 +995,23 @@ pub fn native_cli_override_args(
     allow_ext: bool,
     roots: &[PathBuf],
 ) -> Result<Vec<String>, RuntimeError> {
+    build_native_cli_args(endpoint, wire_model, mode, false, allow_ext, roots)
+}
+
+fn build_native_cli_args(
+    endpoint: SocketAddr,
+    wire_model: &str,
+    mode: LaunchIsolationMode,
+    trusted: bool,
+    allow_ext: bool,
+    roots: &[PathBuf],
+) -> Result<Vec<String>, RuntimeError> {
     if mode == LaunchIsolationMode::TemporarySeatbelt {
         return Err(RuntimeError::LaunchFailed);
     }
     let ep = validate_endpoint_and_model(endpoint, wire_model)?;
     let writable = mode == LaunchIsolationMode::NativeDirect;
-    if writable != !roots.is_empty() || roots.iter().any(|r| !r.is_absolute()) {
+    if (!trusted && writable != !roots.is_empty()) || roots.iter().any(|r| !r.is_absolute()) {
         return Err(RuntimeError::PermissionDenied);
     }
     roots.iter().try_for_each(|r| validate_safe_path(r))?;
@@ -953,6 +1022,7 @@ pub fn native_cli_override_args(
             .collect(),
     );
     let m_toml = toml::Value::String(wire_model.to_owned());
+    let (net, ex_tmp) = (trusted, !trusted);
     let mut exprs: Vec<String> = format!(
         "model_provider=\"{PROD_PROVIDER_ID}\"\nmodel={m_toml}\n\
          model_providers.{PROD_PROVIDER_ID}.name=\"Kaya Local Gateway\"\n\
@@ -961,18 +1031,18 @@ pub fn native_cli_override_args(
          model_providers.{PROD_PROVIDER_ID}.env_key=\"{PROD_GATEWAY_TOKEN_ENV}\"\n\
          model_providers.{PROD_PROVIDER_ID}.requires_openai_auth=false\n\
          approvals_reviewer=\"user\"\nprojects={{}}\n\
-         sandbox_workspace_write.network_access=false\n\
-         sandbox_workspace_write.exclude_slash_tmp=true\n\
-         sandbox_workspace_write.exclude_tmpdir_env_var=true\n\
+         sandbox_workspace_write.network_access={net}\n\
+         sandbox_workspace_write.exclude_slash_tmp={ex_tmp}\n\
+         sandbox_workspace_write.exclude_tmpdir_env_var={ex_tmp}\n\
          sandbox_workspace_write.writable_roots={r_toml}"
     )
     .lines()
     .map(str::to_owned)
     .collect();
-    if !writable {
+    if !trusted && !writable {
         exprs.push("web_search=\"disabled\"".into());
     }
-    if !(writable && allow_ext) {
+    if !allow_ext || (!trusted && !writable) {
         exprs.extend(["mcp_servers={}", "plugins={}", "marketplaces={}"].map(str::to_owned));
     }
     Ok(exprs.into_iter().flat_map(|e| ["-c".into(), e]).collect())
@@ -1076,6 +1146,98 @@ pub(crate) fn native_direct_env_from_iter<I: IntoIterator<Item = (OsString, OsSt
     Ok(env)
 }
 
+/// 合并桌面登录 Shell `PATH`、宿主进程 `PATH` 与系统诊断工具链兜底路径（按顺序去重并过滤控制字符）。
+pub fn merge_desktop_path(snapshot_path: Option<&str>, parent_path: Option<&str>) -> String {
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    let (mut seen, mut out) = (HashSet::new(), Vec::new());
+    let fb = (!cfg!(windows)).then_some(NATIVE_FALLBACK_PATH);
+    for p in [snapshot_path, parent_path, fb]
+        .into_iter()
+        .flatten()
+        .flat_map(|s| s.split(sep).map(str::trim))
+    {
+        if !p.is_empty() && !p.chars().any(char::is_control) && seen.insert(p) {
+            out.push(p);
+        }
+    }
+    out.join(&sep.to_string())
+}
+
+/// 合并登录环境快照与白名单宿主环境变量供 `TrustedNativeDirect` 使用（严禁透传任何上游密钥与代理变量）。
+pub fn native_direct_env_with_snapshot<I: IntoIterator<Item = (OsString, OsString)>>(
+    parent_env: I,
+    snapshot: Option<&HashMap<String, String>>,
+    user_home: &Path,
+    codex_home: &Path,
+    tmp: &Path,
+    gateway_token: &str,
+) -> Result<Vec<(OsString, OsString)>, RuntimeError> {
+    validate_gateway_token(gateway_token)?;
+    for p in [user_home, codex_home, tmp] {
+        validate_safe_path(p)?;
+    }
+    let is_clean = |s: &str| !s.is_empty() && !s.chars().any(char::is_control);
+    let allow = |k: &str| NATIVE_ENV_ALLOW.split(',').any(|a| a == k);
+    let (mut parent_path, mut snap_path, mut kept) = (None, None, BTreeMap::new());
+    let mut ingest = |k: &str, v: &str, is_snap: bool| {
+        if !is_clean(v) {
+            return;
+        }
+        if k == "PATH" {
+            let slot = if is_snap {
+                &mut snap_path
+            } else {
+                &mut parent_path
+            };
+            *slot = Some(v.to_owned());
+        } else if allow(k) {
+            kept.insert(k.to_owned(), OsString::from(v));
+        }
+    };
+    for (k, v) in parent_env {
+        if let (Some(ks), Some(vs)) = (k.to_str(), v.to_str()) {
+            ingest(ks, vs, false);
+        }
+    }
+    for (k, v) in snapshot.into_iter().flatten() {
+        ingest(k, v, true);
+    }
+    let mut env: Vec<_> = kept
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), v))
+        .collect();
+    let path = merge_desktop_path(snap_path.as_deref(), parent_path.as_deref());
+    env.extend([
+        ("PATH".into(), path.into()),
+        ("HOME".into(), user_home.as_os_str().to_owned()),
+        ("CODEX_HOME".into(), codex_home.as_os_str().to_owned()),
+        ("TMPDIR".into(), tmp.as_os_str().to_owned()),
+        (PROD_GATEWAY_TOKEN_ENV.into(), gateway_token.into()),
+    ]);
+    Ok(env)
+}
+
+/// 解析位于宿主控制面之外的规范化外部 `TMPDIR`（优先 `std::env::temp_dir()`，回退 `/private/tmp` / `/tmp`）。
+pub fn resolve_native_direct_tmpdir(
+    kaya: &Path,
+    home: Option<&Path>,
+) -> Result<PathBuf, RuntimeError> {
+    let ok = |c: &Path| {
+        c.is_dir()
+            && validate_safe_path(c).is_ok()
+            && !is_protected_host_control_path(c, kaya, home)
+    };
+    [
+        std::env::temp_dir(),
+        PathBuf::from("/private/tmp"),
+        PathBuf::from("/tmp"),
+    ]
+    .into_iter()
+    .filter_map(|p| std::fs::canonicalize(p).ok())
+    .find(|c| ok(c))
+    .ok_or(RuntimeError::LaunchFailed)
+}
+
 /// 核验工作区根与隔离域目录关系：`allow_ancestor_workspace == true` 时单向放行 `$HOME` 祖先目录，仅拒绝落入域内。
 pub fn check_no_domain_overlap_for_roots(
     writable_roots: &[PathBuf],
@@ -1115,7 +1277,7 @@ fn check_no_domain_overlap(state: &NativeLaunchState, domain: &Path) -> Result<(
         &state.authorized_writable_roots,
         state.read_only_workspace_root.as_deref(),
         domain,
-        false,
+        state.trusted_native_direct,
     )
 }
 
@@ -1327,10 +1489,14 @@ impl SidecarLaunchPolicy {
         else {
             return Err(RuntimeError::LaunchFailed);
         };
-        let (mode, writable) = (
+        let (mode, is_direct, trusted) = (
             req.isolation_mode,
             req.isolation_mode == LaunchIsolationMode::NativeDirect,
+            req.trusted_native_direct,
         );
+        if trusted && !is_direct {
+            return Err(RuntimeError::PermissionDenied);
+        }
         if mode == LaunchIsolationMode::TemporarySeatbelt
             || !domain_root.is_absolute()
             || domain_root
@@ -1348,13 +1514,13 @@ impl SidecarLaunchPolicy {
                 validate_safe_path(&h)?;
                 Some(h)
             }
-            None if writable || project_root.is_some() => {
+            None if is_direct || project_root.is_some() => {
                 return Err(RuntimeError::PermissionDenied)
             }
             None => None,
         };
         let home_ref = canon_home.as_deref();
-        let read_only_workspace_root = match project_root.as_deref().filter(|_| !writable) {
+        let read_only_workspace_root = match project_root.as_deref().filter(|_| !is_direct) {
             Some(p) => {
                 let ok = resolve_authorized_project_root(p, kaya_root, home_ref)?;
                 validate_safe_path(&ok)?;
@@ -1362,7 +1528,12 @@ impl SidecarLaunchPolicy {
             }
             None => None,
         };
-        let allow_ext = req.allow_external_ecosystem && writable;
+        let writable = if trusted {
+            req.writable_native_mode
+        } else {
+            is_direct
+        };
+        let allow_ext = req.allow_external_ecosystem && (trusted || writable);
         let merge_opts = EcosystemMergeOptions {
             endpoint: gateway_endpoint,
             wire_model: wire_model.to_owned(),
@@ -1372,22 +1543,33 @@ impl SidecarLaunchPolicy {
             effective_allow_external_ecosystem: allow_ext,
             writable_native_mode: writable,
         };
-        let s =
-            build_native_shared_config(&merge_opts, req.user_codex_config.as_deref(), home_ref)?;
-        let cli_override_args = native_cli_override_args(
+        let builder = if trusted {
+            build_trusted_native_shared_config
+        } else {
+            build_native_shared_config
+        };
+        let s = builder(&merge_opts, req.user_codex_config.as_deref(), home_ref)?;
+        let cli_override_args = build_native_cli_args(
             gateway_endpoint,
             wire_model,
             mode,
+            trusted,
             allow_ext,
             &s.authorized_writable_roots,
         )?;
+        let native_tmpdir = trusted
+            .then(|| resolve_native_direct_tmpdir(kaya_root, home_ref))
+            .transpose()?;
         let state = NativeLaunchState {
             isolation_mode: mode,
+            trusted_native_direct: trusted,
             cli_override_args,
             authorized_writable_roots: s.authorized_writable_roots,
             read_only_workspace_root,
             user_config_fingerprint: s.user_config_fingerprint,
-            native_user_home: writable.then_some(()).and(canon_home),
+            native_user_home: is_direct.then_some(()).and(canon_home),
+            native_tmpdir,
+            desktop_env_snapshot: req.desktop_env_snapshot,
         };
         check_no_domain_overlap(&state, domain_root)?;
         let mut policy =
@@ -1557,6 +1739,12 @@ impl SidecarLaunchPolicy {
     pub fn tmp(&self) -> &Path {
         &self.tmp
     }
+    pub fn thread_cwd(&self) -> &Path {
+        &self.thread_cwd
+    }
+    pub fn is_trusted_native_direct(&self) -> bool {
+        self.native.trusted_native_direct
+    }
 
     pub fn gateway_endpoint(&self) -> SocketAddr {
         self.gateway_endpoint
@@ -1594,6 +1782,17 @@ impl SidecarLaunchPolicy {
                 .native_user_home
                 .as_deref()
                 .ok_or(RuntimeError::LaunchFailed)?;
+            if self.native.trusted_native_direct {
+                let tmp = self.native.native_tmpdir.as_deref().unwrap_or(&self.tmp);
+                return native_direct_env_with_snapshot(
+                    std::env::vars_os(),
+                    self.native.desktop_env_snapshot.as_deref(),
+                    user_home,
+                    &self.codex_home,
+                    tmp,
+                    gateway_token,
+                );
+            }
             return native_direct_env_from_iter(
                 std::env::vars_os(),
                 user_home,
@@ -4115,3 +4314,7 @@ mod tests {
 #[cfg(test)]
 #[path = "codex_launch_native_test.rs"]
 mod native_tests;
+
+#[cfg(test)]
+#[path = "codex_launch_trusted_test.rs"]
+mod trusted_tests;

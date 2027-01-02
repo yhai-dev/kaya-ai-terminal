@@ -289,6 +289,7 @@ fn for_system_codex_native_enforces_bound_root_auth_cleanup_and_modes() {
                 allow_external_ecosystem: false,
                 user_codex_config: None,
                 user_home: Some(home.clone()),
+                ..Default::default()
             },
         )
         .unwrap_err(),
@@ -312,6 +313,7 @@ fn for_system_codex_native_enforces_bound_root_auth_cleanup_and_modes() {
             allow_external_ecosystem: false,
             user_codex_config: None,
             user_home: Some(home.clone()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -342,6 +344,7 @@ fn for_system_codex_native_enforces_bound_root_auth_cleanup_and_modes() {
             allow_external_ecosystem: true,
             user_codex_config: None,
             user_home: Some(home.clone()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -374,6 +377,7 @@ fn for_system_codex_native_enforces_bound_root_auth_cleanup_and_modes() {
             allow_external_ecosystem: true,
             user_codex_config: None,
             user_home: Some(home),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -417,6 +421,7 @@ fn native_direct_omits_sandbox_exec_and_read_only_seatbelt_enforces_kernel_rules
             allow_external_ecosystem: false,
             user_codex_config: None,
             user_home: Some(home.clone()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -455,6 +460,7 @@ fn native_direct_omits_sandbox_exec_and_read_only_seatbelt_enforces_kernel_rules
             allow_external_ecosystem: false,
             user_codex_config: None,
             user_home: Some(home.clone()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -534,6 +540,7 @@ fn native_direct_omits_sandbox_exec_and_read_only_seatbelt_enforces_kernel_rules
             allow_external_ecosystem: false,
             user_codex_config: None,
             user_home: Some(home),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -604,6 +611,7 @@ fn read_only_requires_home_for_bound_project_and_rejects_domain_overlap_before_d
                 allow_external_ecosystem: false,
                 user_codex_config: None,
                 user_home: None,
+                ..Default::default()
             },
         )
         .unwrap_err(),
@@ -627,6 +635,7 @@ fn read_only_requires_home_for_bound_project_and_rejects_domain_overlap_before_d
             allow_external_ecosystem: false,
             user_codex_config: None,
             user_home: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -657,6 +666,7 @@ fn read_only_requires_home_for_bound_project_and_rejects_domain_overlap_before_d
                 allow_external_ecosystem: false,
                 user_codex_config: None,
                 user_home: Some(home.clone()),
+                ..Default::default()
             },
         )
         .unwrap_err();
