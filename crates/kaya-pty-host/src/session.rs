@@ -219,16 +219,9 @@ impl HostSession {
     ) -> Option<bool> {
         let off = self.scrollback.lock().0.offset();
         let mut vt = self.vt.lock();
-        if !self.is_alive() || !guard() {
-            return None;
-        }
-        let did_rebind = rebind.is_some();
-        let (id, ev) = vt.sync_screen_chunk(&self.host_session_id, uid, rebind, off)?;
-        let sent = enqueue(id, ev);
-        if !sent && did_rebind {
-            vt.detach_ui(id);
-        }
-        Some(sent)
+        (self.is_alive() && guard())
+            .then(|| vt.sync_screen_chunk(&self.host_session_id, uid, rebind, off, enqueue))
+            .flatten()
     }
 
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), HostErrorCode> {

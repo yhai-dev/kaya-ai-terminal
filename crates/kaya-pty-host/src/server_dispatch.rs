@@ -70,7 +70,7 @@ impl ConnUiGate {
         };
         if tx.try_send(ev).is_ok() {
             self.ui_id.store(uid, SeqCst);
-            self.min_live_seq.store(seq, SeqCst);
+            self.min_live_seq.fetch_max(seq, SeqCst);
             self.overflow_dirty.store(false, SeqCst);
             true
         } else {
@@ -100,7 +100,7 @@ impl ConnUiGate {
         )
         .unwrap_or_else(|| {
             self.release();
-            if self.ui_id.load(SeqCst) != uid {
+            if self.ui_id.load(SeqCst) == uid {
                 self.overflow_dirty.store(false, SeqCst);
             }
             true
@@ -141,12 +141,12 @@ pub fn after_writer_event(gates: &ConnGateMap, tx: &mpsc::SyncSender<HostEvent>,
     }
 }
 
-fn make_ui_sink(tx: mpsc::SyncSender<HostEvent>, g: Arc<ConnUiGate>) -> EventSink {
+pub(crate) fn make_ui_sink(tx: mpsc::SyncSender<HostEvent>, g: Arc<ConnUiGate>) -> EventSink {
     Arc::new(move |ev| match (g.detached.load(SeqCst), &ev) {
         (_, HostEvent::SessionExited { .. }) => true,
         (true, _) => false,
         (false, HostEvent::OutputChunk { host_seq, .. }) => {
-            if *host_seq <= g.min_live_seq.load(SeqCst) || g.overflow_dirty.load(SeqCst) {
+            if g.overflow_dirty.load(SeqCst) || *host_seq <= g.min_live_seq.load(SeqCst) {
                 return true;
             }
             let dirty = || {

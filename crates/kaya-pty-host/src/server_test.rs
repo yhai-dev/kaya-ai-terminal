@@ -842,7 +842,8 @@ mod unix_tests {
             );
         }
         let mut hs_ids = Vec::new();
-        for name in ["pane-burst-a", "pane-quiet-b"] {
+        let mut init_snap_seq_a = 0u64;
+        for (idx, name) in ["pane-burst-a", "pane-quiet-b"].into_iter().enumerate() {
             send_req(
                 &c1,
                 &ControlRequest::CreateSession {
@@ -872,26 +873,30 @@ mod unix_tests {
                     rows: 24,
                 },
             );
-            assert!(matches!(
-                recv_resp(&c1).0,
-                ControlResponse::AttachUiAck { .. }
-            ));
+            match recv_resp(&c1).0 {
+                ControlResponse::AttachUiAck { snapshot_seq, .. } => {
+                    if idx == 0 {
+                        init_snap_seq_a = snapshot_seq;
+                    }
+                }
+                other => panic!("unexpected attach ack: {other:?}"),
+            }
             hs_ids.push(hs);
         }
 
-        // Emit >400 separate PTY write bursts on pane-burst-a while c1 pauses reading briefly
-        // so server-side per-session queue cap (256) is exceeded without exceeding 10s write timeout.
+        // Emit 480 separate ~512B PTY writes (~1 MiB JSON frames >> kernel UDS socket buffer)
+        // spaced by 1.2ms while c1 pauses reading for 750ms, deterministically saturating
+        // PER_SESSION_EVENT_CAP (256) on pane-burst-a while leaving 768 slots free for sibling!
         send_req(
             &c1,
             &ControlRequest::WriteInput {
                 host_session_id: hs_ids[0].clone(),
                 request_id: 1,
-                data: b"python3 -c 'import os,time\nfor i in range(420):\n os.write(1, f\"BURST_{i:03d}\\r\\n\".encode())\n time.sleep(0.0005)\nos.write(1, b\"BURST_FINAL_420\\r\\n\")\n'\r".to_vec(),
+                data: b"python3 -c 'import os,time\npad=b\"X\"*480\nfor i in range(480):\n os.write(1, f\"BURST_{i:03d}_\".encode()+pad+b\"\\r\\n\")\n time.sleep(0.0012)\nos.write(1, b\"BURST_FINAL_480\\r\\n\")\n'\r".to_vec(),
             },
         );
         assert_eq!(recv_resp(&c1).0, ControlResponse::Ok);
-        // Pause reading for 350ms so >256 chunks queue up in server ev_tx while socket buffer is small.
-        std::thread::sleep(Duration::from_millis(350));
+        std::thread::sleep(Duration::from_millis(750));
 
         // Now send input to quiet sibling pane-quiet-b AND drain all events from both panes.
         let mut all_events = Vec::new();
@@ -907,13 +912,15 @@ mod unix_tests {
         assert_eq!(r_quiet, ControlResponse::Ok);
         all_events.extend(evs_q);
 
-        // Drain until both BURST_FINAL_420 (via resync/live) and QUIET_SIBLING_INTACT arrive,
-        // then verify subsequent live WriteInput on pane-burst-a STILL echoes without re-calling AttachUi!
+        // Drain until both BURST_FINAL_480 (via resync/live) and QUIET_SIBLING_INTACT arrive,
+        // asserting BOTH host_seq gap (per-session quota drop) AND vt100 screen resync chunk!
         c1.set_read_timeout(Some(Duration::from_millis(120)))
             .unwrap();
         let mut vt_a = vt100::Parser::new(24, 80, 100);
         let mut vt_b = vt100::Parser::new(24, 80, 100);
-        let mut last_seq_a = 0u64;
+        let mut last_seq_a = init_snap_seq_a;
+        let saw_seq_gap = std::cell::Cell::new(false);
+        let saw_resync_frame = std::cell::Cell::new(false);
         let apply_evs = |evs: &[HostEvent],
                          vt_a: &mut vt100::Parser,
                          vt_b: &mut vt100::Parser,
@@ -931,6 +938,12 @@ mod unix_tests {
                             *host_seq > *last_a,
                             "host_seq on burst pane must remain strictly monotonic ({host_seq} <= {last_a})"
                         );
+                        if *last_a > 0 && *host_seq > *last_a + 1 {
+                            saw_seq_gap.set(true);
+                        }
+                        if data.starts_with(b"\x1b[?1049l") || data.starts_with(b"\x1b[?1049h") {
+                            saw_resync_frame.set(true);
+                        }
                         *last_a = *host_seq;
                         vt_a.process(data);
                     } else if host_session_id == &hs_ids[1] {
@@ -941,10 +954,11 @@ mod unix_tests {
         };
         apply_evs(&all_events, &mut vt_a, &mut vt_b, &mut last_seq_a);
 
-        let dl = Instant::now() + Duration::from_secs(4);
+        let dl = Instant::now() + Duration::from_secs(5);
         while Instant::now() < dl
-            && (!vt_a.screen().contents().contains("BURST_FINAL_420")
-                || !vt_b.screen().contents().contains("QUIET_SIBLING_INTACT"))
+            && (!vt_a.screen().contents().contains("BURST_FINAL_480")
+                || !vt_b.screen().contents().contains("QUIET_SIBLING_INTACT")
+                || !saw_resync_frame.get())
         {
             if let Ok(Some(f)) = recv_frame_with_fd(&c1) {
                 if f.kind == FrameKind::HostEvent {
@@ -963,7 +977,15 @@ mod unix_tests {
             "quiet sibling tab must never be detached by noisy tab burst"
         );
         assert!(
-            vt_a.screen().contents().contains("BURST_FINAL_420"),
+            saw_seq_gap.get(),
+            "burst pane must hit per-session 256-slot quota and skip intermediate host_seq"
+        );
+        assert!(
+            saw_resync_frame.get(),
+            "burst pane must receive vt100 screen resync frame after backlog drains"
+        );
+        assert!(
+            vt_a.screen().contents().contains("BURST_FINAL_480"),
             "noisy tab must auto-resync final screen state after queue drains without manual AttachUi"
         );
 

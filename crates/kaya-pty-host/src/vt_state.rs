@@ -234,15 +234,11 @@ impl VtState {
         uid: u64,
         rebind: Option<EventSink>,
         offset: ScrollbackOffset,
-    ) -> Option<(u64, HostEvent)> {
-        let active_id = match (self.ui.as_ref().map(|u| u.id), rebind) {
+        enqueue: impl FnOnce(u64, HostEvent) -> bool,
+    ) -> Option<bool> {
+        let target_id = match (self.ui.as_ref().map(|u| u.id), &rebind) {
             (Some(cur), None) if cur == uid => cur,
-            (None, Some(sink)) if self.next_ui_id == uid.saturating_add(1) => {
-                let id = self.next_ui_id;
-                self.next_ui_id += 1;
-                self.ui = Some(UiSlot { id, sink });
-                id
-            }
+            (None, Some(_)) if self.next_ui_id == uid.saturating_add(1) => self.next_ui_id,
             _ => return None,
         };
         let data = catch_unwind(AssertUnwindSafe(|| {
@@ -260,15 +256,26 @@ impl VtState {
             self.reset_parser();
             b"\x1b[?1049l\x1b[2J\x1b[H".to_vec()
         });
-        self.host_seq += 1;
-        self.detached_ring.clear();
+        let next_seq = self.host_seq + 1;
         let ev = HostEvent::OutputChunk {
             host_session_id: hs_id.clone(),
-            host_seq: self.host_seq,
+            host_seq: next_seq,
             data,
             offset,
         };
-        Some((active_id, ev))
+        if !enqueue(target_id, ev) {
+            return Some(false);
+        }
+        self.host_seq = next_seq;
+        self.detached_ring.clear();
+        if let Some(sink) = rebind {
+            self.next_ui_id = target_id + 1;
+            self.ui = Some(UiSlot {
+                id: target_id,
+                sink,
+            });
+        }
+        Some(true)
     }
 
     pub fn take_ui_sink(&mut self) -> Option<EventSink> {

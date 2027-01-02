@@ -358,3 +358,132 @@ fn macos_process_started_at_handles_self_and_invalid_pids() {
     assert_eq!(process_started_at(0), 0);
     assert_eq!(process_started_at(-1), 0);
 }
+
+#[test]
+fn sync_screen_chunk_covers_primary_alt_prefixes_and_atomic_rebind_rollback_on_full_queue() {
+    let mut vt = VtState::new(80, 24);
+    let sid = HostSessionId::parse("hs-sync-rollback").unwrap();
+    let (uid1, snap1) = vt.attach_ui(80, 24, Arc::new(|_| true));
+    assert_eq!(snap1.snapshot_seq, 0);
+
+    // 1. Primary screen resync emits \x1b[?1049l prefix and monotonic host_seq.
+    vt.ingest(
+        &sid,
+        b"PRIMARY_LINE".to_vec(),
+        vec![],
+        ScrollbackOffset::default(),
+    );
+    let mut seen_primary = None;
+    assert_eq!(
+        vt.sync_screen_chunk(&sid, uid1, None, ScrollbackOffset::default(), |id, ev| {
+            seen_primary = Some((id, ev));
+            true
+        }),
+        Some(true)
+    );
+    let (id_p, ev_p) = seen_primary.unwrap();
+    assert_eq!(id_p, uid1);
+    let seq_p = match ev_p {
+        HostEvent::OutputChunk { host_seq, data, .. } => {
+            assert!(data.starts_with(b"\x1b[?1049l"));
+            assert!(data.windows(12).any(|w| w == b"PRIMARY_LINE"));
+            host_seq
+        }
+        other => panic!("expected OutputChunk, got {other:?}"),
+    };
+    assert_eq!(seq_p, 2);
+
+    // 2. Alternate screen resync emits \x1b[?1049h prefix and strictly higher host_seq.
+    vt.ingest(
+        &sid,
+        b"\x1b[?1049hALT_TUI_VIEW".to_vec(),
+        vec![],
+        ScrollbackOffset::default(),
+    );
+    let mut seen_alt = None;
+    assert_eq!(
+        vt.sync_screen_chunk(&sid, uid1, None, ScrollbackOffset::default(), |id, ev| {
+            seen_alt = Some((id, ev));
+            true
+        }),
+        Some(true)
+    );
+    let seq_alt = match seen_alt.unwrap().1 {
+        HostEvent::OutputChunk { host_seq, data, .. } => {
+            assert!(data.starts_with(b"\x1b[?1049h"));
+            assert!(data.windows(12).any(|w| w == b"ALT_TUI_VIEW"));
+            host_seq
+        }
+        other => panic!("expected OutputChunk, got {other:?}"),
+    };
+    assert_eq!(seq_alt, 4);
+
+    // 3. Auto-detach + rebind rollback when enqueue fails (queue full): must NOT advance next_ui_id,
+    //    must NOT advance host_seq, and must NOT clear detached_ring, so retry after drain succeeds!
+    vt.detach_ui(uid1);
+    vt.ingest(
+        &sid,
+        b"\r\nDETACHED_RING_PAYLOAD".to_vec(),
+        vec![],
+        ScrollbackOffset::default(),
+    );
+    assert!(!vt.detached_ring_bytes().is_empty());
+
+    assert_eq!(
+        vt.sync_screen_chunk(
+            &sid,
+            uid1,
+            Some(Arc::new(|_| true)),
+            ScrollbackOffset::default(),
+            |_, _| false,
+        ),
+        Some(false)
+    );
+    assert!(
+        !vt.detached_ring_bytes().is_empty(),
+        "failed rebind enqueue must preserve detached_ring"
+    );
+
+    // Retry after queue drains succeeds, assigns uid1 + 1, clears detached_ring, and streams live!
+    let live_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let lc = Arc::clone(&live_count);
+    let mut rebound = None;
+    assert_eq!(
+        vt.sync_screen_chunk(
+            &sid,
+            uid1,
+            Some(Arc::new(move |_| {
+                lc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                true
+            })),
+            ScrollbackOffset::default(),
+            |id, ev| {
+                rebound = Some((id, ev));
+                true
+            },
+        ),
+        Some(true)
+    );
+    let (uid2, ev_re) = rebound.unwrap();
+    assert_eq!(uid2, uid1 + 1);
+    assert!(vt.detached_ring_bytes().is_empty());
+    match ev_re {
+        HostEvent::OutputChunk { host_seq, data, .. } => {
+            assert_eq!(host_seq, 6);
+            assert!(data.windows(21).any(|w| w == b"DETACHED_RING_PAYLOAD"));
+        }
+        other => panic!("expected OutputChunk, got {other:?}"),
+    }
+    let (slot, out) = vt.ingest(
+        &sid,
+        b"LIVE_OK".to_vec(),
+        vec![],
+        ScrollbackOffset::default(),
+    );
+    let (active_id, sink) = slot.expect("rebound UiSlot must be active");
+    assert_eq!(active_id, uid2);
+    for e in out {
+        assert!(sink(e));
+    }
+    assert_eq!(live_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
