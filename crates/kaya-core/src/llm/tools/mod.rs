@@ -5,6 +5,7 @@ pub mod agent_config_optimize;
 pub mod agent_manage;
 pub mod agent_report;
 pub mod agent_state;
+pub(crate) mod desktop_shell_sbpl;
 pub mod list_dir;
 pub mod probe_env;
 pub mod run_shell;
