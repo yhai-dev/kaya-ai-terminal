@@ -713,8 +713,9 @@ mod unix_tests {
             hs_ids.push(hs);
         }
 
-        // Trigger heavy output on pane-noisy-w while c1 stops reading for >120ms so
-        // pty-host-writer hits write timeout on send_frame_with_fd.
+        // Trigger heavy output on pane-noisy-w while c1 stops reading; wait deterministically
+        // on a separate unattached control probe until >=64 KiB has entered run_reader_loop
+        // before waiting >120ms for pty-host-writer's write timeout to fire.
         send_req(
             &c1,
             &ControlRequest::WriteInput {
@@ -724,7 +725,31 @@ mod unix_tests {
             },
         );
         assert_eq!(recv_resp(&c1).0, ControlResponse::Ok);
-        std::thread::sleep(Duration::from_millis(350));
+        {
+            let (c_probe, _) = connect_and_hello(&handle.socket_path, &handle.auth_token);
+            let fence_dl = Instant::now() + Duration::from_secs(5);
+            let mut flooded = false;
+            while Instant::now() < fence_dl {
+                send_req(
+                    &c_probe,
+                    &ControlRequest::QueryScrollbackFence {
+                        host_session_id: hs_ids[0].clone(),
+                    },
+                );
+                if let ControlResponse::ScrollbackFenceAck { fence } = recv_resp(&c_probe).0 {
+                    if fence.enqueued_bytes >= 65_536 {
+                        flooded = true;
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                flooded,
+                "burst producer must enqueue >=64 KiB before stall window"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(240));
 
         // Drain whatever buffered bytes remain before EOF; socket MUST hit actual EOF/broken-pipe
         // (NEVER Timeout while staying half-open accepting new WriteInput RPCs with a dead writer!).
@@ -884,19 +909,43 @@ mod unix_tests {
             hs_ids.push(hs);
         }
 
-        // Emit 480 separate ~512B PTY writes (~1 MiB JSON frames >> kernel UDS socket buffer)
-        // spaced by 1.2ms while c1 pauses reading for 750ms, deterministically saturating
-        // PER_SESSION_EVENT_CAP (256) on pane-burst-a while leaving 768 slots free for sibling!
+        // Emit >1.6 MiB of 1 KiB lines via built-in awk (>=1,600 PTY master reads on macOS 1 KiB
+        // TTY quantum and >=400 on 4 KiB kernels, >> PER_SESSION_EVENT_CAP = 256) while c1 stays
+        // unread, and synchronize deterministically via QueryScrollbackFence on a separate probe
+        // socket instead of wall-clock sleep guessing.
         send_req(
             &c1,
             &ControlRequest::WriteInput {
                 host_session_id: hs_ids[0].clone(),
                 request_id: 1,
-                data: b"python3 -c 'import os,time\npad=b\"X\"*480\nfor i in range(480):\n os.write(1, f\"BURST_{i:03d}_\".encode()+pad+b\"\\r\\n\")\n time.sleep(0.0012)\nos.write(1, b\"BURST_FINAL_480\\r\\n\")\n'\r".to_vec(),
+                data: b"awk 'BEGIN { p = sprintf(\"%01000d\", 0); for (i = 0; i < 1600; i++) printf \"BURST_%04d_%s\\n\", i, p; print \"BURST_FINAL_480\" }'\r".to_vec(),
             },
         );
         assert_eq!(recv_resp(&c1).0, ControlResponse::Ok);
-        std::thread::sleep(Duration::from_millis(750));
+        {
+            let (c_probe, _) = connect_and_hello(&handle.socket_path, &handle.auth_token);
+            let fence_dl = Instant::now() + Duration::from_secs(8);
+            let mut burst_ingested = false;
+            while Instant::now() < fence_dl {
+                send_req(
+                    &c_probe,
+                    &ControlRequest::QueryScrollbackFence {
+                        host_session_id: hs_ids[0].clone(),
+                    },
+                );
+                if let ControlResponse::ScrollbackFenceAck { fence } = recv_resp(&c_probe).0 {
+                    if fence.enqueued_bytes >= 1_600_000 && (fence.reader_busy_seq & 1) == 0 {
+                        burst_ingested = true;
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                burst_ingested,
+                "burst producer must finish ingesting >=1.6 MiB and drain PTY reader before c1 resumes reading"
+            );
+        }
 
         // Now send input to quiet sibling pane-quiet-b AND drain all events from both panes.
         let mut all_events = Vec::new();
