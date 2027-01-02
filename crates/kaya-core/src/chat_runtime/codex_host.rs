@@ -5200,6 +5200,7 @@ impl CodexRuntimeHost {
                 allow_external_ecosystem: np.effective_allow_external_ecosystem,
                 user_codex_config: self.user_cfg_path(),
                 user_home: uh.map(Path::to_path_buf),
+                ..Default::default()
             });
             if nr
                 .as_ref()

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use tokio::process::{Child, Command};
 
-use super::{LaunchIsolationMode, SentinelReadEnd, SidecarLaunchPolicy};
+use super::{LaunchIsolationMode, ReclaimTimeouts, SentinelReadEnd, SidecarLaunchPolicy};
 use crate::chat_runtime::RuntimeError;
 use crate::process::identity::{
     self as proc_identity, IdentityStatus, ProcBsdSummary, ProcessIdentity, ProcessScanError,
@@ -27,29 +27,8 @@ use crate::process::verified_exec::{poll_sentinel_eof, SentinelState};
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const MAX_TREE_NODES: usize = 4096;
-const EOF_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-const SIGTERM_GRACE_TIMEOUT: Duration = Duration::from_secs(2);
 const SIGKILL_REAP_TIMEOUT: Duration = Duration::from_secs(5);
 const REAP_POLL_INTERVAL: Duration = Duration::from_millis(25);
-
-#[derive(Clone, Copy)]
-struct ReclaimTimeouts {
-    eof_drain: Duration,
-    sigterm_grace: Duration,
-    sigkill_reap: Duration,
-    poll_interval: Duration,
-}
-
-impl Default for ReclaimTimeouts {
-    fn default() -> Self {
-        Self {
-            eof_drain: EOF_DRAIN_TIMEOUT,
-            sigterm_grace: SIGTERM_GRACE_TIMEOUT,
-            sigkill_reap: SIGKILL_REAP_TIMEOUT,
-            poll_interval: REAP_POLL_INTERVAL,
-        }
-    }
-}
 
 /// 进程表探测与发信抽象（生产为真实 macOS libproc + kill/killpg，单测可注入截断/未知/溢出故障）。
 trait ProcessScanner: Send + Sync {
@@ -107,7 +86,7 @@ pub(crate) fn identity_alive(identity: ProcessIdentity) -> bool {
 }
 
 /// 转义 SBPL 字符串字面量（配合 `SidecarLaunchPolicy` 路径预检提供双层防注入）。
-fn escape_sbpl_literal(path: &Path) -> String {
+pub(crate) fn escape_sbpl_literal(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -275,7 +254,7 @@ pub(crate) fn spawn_command(
     let mut command = if policy.isolation_mode() == LaunchIsolationMode::NativeDirect {
         if !policy.is_system_codex()
             || !policy.has_shared_home()
-            || policy.authorized_writable_roots().is_empty()
+            || (!policy.is_trusted_native_direct() && policy.authorized_writable_roots().is_empty())
         {
             return Err(RuntimeError::LaunchFailed);
         }
@@ -310,7 +289,11 @@ pub(crate) fn spawn_command(
     for (key, value) in env {
         command.env(key, value);
     }
-    command.current_dir(policy.tmp());
+    command.current_dir(if policy.is_trusted_native_direct() {
+        policy.thread_cwd()
+    } else {
+        policy.tmp()
+    });
     Ok(command)
 }
 
@@ -797,7 +780,28 @@ pub(crate) async fn reclaim_tree(
         child,
         sentinel_read,
         fork_denied_by_sandbox,
-        ReclaimTimeouts::default(),
+        ReclaimTimeouts::DEFAULT,
+    )
+    .await
+}
+
+/// 带自定义超时预算的有界进程树回收（供 `DesktopShellTool` 强制 ≤ 3s 回收预算复用）。
+pub(crate) async fn reclaim_tree_with_timeouts(
+    anchor: ProcessIdentity,
+    known: &mut Vec<ProcessIdentity>,
+    child: &mut Child,
+    sentinel_read: Option<&SentinelReadEnd>,
+    fork_denied_by_sandbox: bool,
+    timeouts: ReclaimTimeouts,
+) -> Result<(), RuntimeError> {
+    reclaim_tree_with(
+        &OsProcessScanner,
+        anchor,
+        known,
+        child,
+        sentinel_read,
+        fork_denied_by_sandbox,
+        timeouts,
     )
     .await
 }
