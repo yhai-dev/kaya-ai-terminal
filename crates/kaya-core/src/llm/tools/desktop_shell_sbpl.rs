@@ -1,5 +1,5 @@
 //! 桌面 `DesktopShellTool` 闭式 macOS Seatbelt SBPL 生成器、白名单环境组装与 256 KiB 有界输出缓冲。
-#![allow(dead_code)]
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
