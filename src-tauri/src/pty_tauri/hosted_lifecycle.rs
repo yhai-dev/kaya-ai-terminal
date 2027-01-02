@@ -337,10 +337,23 @@ pub(crate) fn resize_hosted_pane(
     rows: u16,
 ) -> Result<bool, String> {
     let mut tried_reconnect = false;
+    let mut tried_heal = false;
     loop {
         let Some((pid, hid, hs, lock)) = peek_gui_lock(core, gui_sid, false) else {
             return Ok(false);
         };
+        if !tried_heal
+            && core.suspended_count.load(SeqCst) > 0
+            && core
+                .inner
+                .lock()
+                .suspended_ui
+                .get(&pid)
+                .is_some_and(|su| su.gui_session_id == gui_sid)
+        {
+            tried_heal = true;
+            super::hosted::unix_rt::heal_suspended_pane(core, &pid, false);
+        }
         let rpc_guard = lock.lock();
         let snap = {
             let g = core.inner.lock();

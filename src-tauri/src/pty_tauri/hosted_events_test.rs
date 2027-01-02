@@ -1488,4 +1488,363 @@ mod unix_tests {
         let _ = mgr_shutdown.shutdown_all(1500);
         host.join();
     }
+
+    #[test]
+    fn ui_overflow_suspends_preserving_ledger_seq_and_auto_heals_across_all_triggers() {
+        use crate::pty_tauri::hosted::{
+            HostedCreateOutcome, HostedCreateParams, HostedPaneGuiState,
+        };
+        use crate::pty_tauri::hosted_snapshot::LiveAttachSnapshotStore;
+        use base64::Engine as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = PtyHostPaths {
+            control_dir: tmp.path().join("ctrl-ovfh"),
+            runtime_dir: tmp.path().join("rt-ovfh"),
+            terminal_dir: tmp.path().join("term-ovfh"),
+        };
+        let sha = "7".repeat(64);
+        let host_id = HostId::parse("h-ovfh").unwrap();
+        let host = HostServer::start(HostServerConfig {
+            host_id: host_id.clone(),
+            binary_version: "1.2.0".into(),
+            binary_sha256: sha.clone(),
+            control_dir: paths.control_dir.clone(),
+            runtime_dir: paths.runtime_dir.clone(),
+            terminal_dir: paths.terminal_dir.clone(),
+            idle_grace: Duration::from_secs(30),
+            initial_role: HostRole::Primary,
+        })
+        .unwrap();
+
+        let rt = HostedRuntime::new_enabled(
+            paths,
+            Some(PtyHostArtifact {
+                source_path: PathBuf::from("/never-spawned"),
+                sha256: sha,
+                version: "1.2.0".into(),
+            }),
+            "1.2.0".into(),
+        );
+        let core = Arc::clone(rt.core.as_ref().unwrap());
+        let weak_core = Arc::downgrade(&core);
+        let ledger = Arc::new(ParserCreditLedger::new(CreditBudgets {
+            per_session_bytes: 64 * 1024,
+            per_session_frames: 2,
+            global_bytes: 256 * 1024,
+            global_frames: 8,
+        }));
+        let snaps = LiveAttachSnapshotStore::new();
+        let events: Arc<Mutex<Vec<HostedUiEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let ev_cb = Arc::clone(&events);
+        let emit: HostedUiEmitFn = Arc::new(move |ev| {
+            ev_cb.lock().unwrap().push(ev);
+            Ok(())
+        });
+
+        let out = match rt.try_create_or_attach_hosted(
+            HostedCreateParams {
+                pane_id: "pane-ovf-heal".into(),
+                shell: "/bin/sh".into(),
+                args: vec![],
+                cwd: None,
+                env: vec![],
+                zdotdir_path: None,
+                cols: 80,
+                rows: 24,
+                scrollback_enabled: false,
+            },
+            Arc::clone(&ledger),
+            emit,
+            &snaps,
+        ) {
+            HostedCreateOutcome::Attached(o) => o,
+            _ => panic!("create failed"),
+        };
+        let gui_sid = out.gui_session_id.clone();
+        let fresh = out.fresh_entry.unwrap();
+        let pane_id = PaneId::parse("pane-ovf-heal").unwrap();
+        let hs = core
+            .inner
+            .lock()
+            .panes
+            .get(&pane_id)
+            .unwrap()
+            .host_session_id
+            .clone();
+        let _ = ledger.reset(&gui_sid, "c-live");
+
+        let mut next_synth_seq = 100u64;
+        let force_overflow = |next_seq: &mut u64, expected_det_count: usize| {
+            let s0 = *next_seq;
+            *next_seq += 1;
+            handle_host_event(
+                &weak_core,
+                host_id.clone(),
+                HostEvent::OutputChunk {
+                    host_session_id: hs.clone(),
+                    host_seq: s0,
+                    data: b"SEED_FRAME\r\n".to_vec(),
+                    offset: ScrollbackOffset::default(),
+                },
+            );
+            assert!(wait_until(Duration::from_secs(3), || {
+                events.lock().unwrap().iter().any(|e| e.seq.is_some())
+            }));
+            for i in 0..320u64 {
+                let s = *next_seq;
+                *next_seq += 1;
+                handle_host_event(
+                    &weak_core,
+                    host_id.clone(),
+                    HostEvent::OutputChunk {
+                        host_session_id: hs.clone(),
+                        host_seq: s,
+                        data: vec![b'A'; 32 * 1024],
+                        offset: ScrollbackOffset::default(),
+                    },
+                );
+                if core.inner.lock().suspended_ui.contains_key(&pane_id) {
+                    break;
+                }
+                if i < 4 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            assert!(core.inner.lock().panes.get(&pane_id).unwrap().ui.is_none());
+            assert!(core.inner.lock().suspended_ui.contains_key(&pane_id));
+            assert!(wait_until(Duration::from_secs(3), || {
+                core.overflow_detach_done.load(SeqCst) >= expected_det_count
+            }));
+        };
+
+        // 1. Trigger ①: Passive notify_gui_consumer_ready honors 250ms cooldown (dual-state:
+        //    <250ms holds off, >=250ms heals on SAME gui_sid with monotonic seq & valid ack!).
+        force_overflow(&mut next_synth_seq, 1);
+        let max_seq_before: u64 = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e.seq.as_deref()?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        assert!(max_seq_before >= 1);
+        assert_eq!(
+            rt.pane_gui_state("pane-ovf-heal"),
+            HostedPaneGuiState::LiveGui(gui_sid.clone())
+        );
+        let snap = ledger.snapshot();
+        assert_eq!(snap.global_frames, 0);
+        assert!(
+            snap.sessions.contains_key(&gui_sid),
+            "overflow suspension must preserve ledger session seq and consumer"
+        );
+        assert!(!events.lock().unwrap().iter().any(|e| e.kind == "eof"));
+
+        rt.notify_gui_consumer_ready(&gui_sid);
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(
+            core.inner.lock().suspended_ui.contains_key(&pane_id),
+            "passive notify_gui_consumer_ready within 250ms cooldown must hold off thrashing"
+        );
+        events.lock().unwrap().clear();
+        std::thread::sleep(Duration::from_millis(230));
+        rt.notify_gui_consumer_ready(&gui_sid);
+        assert!(
+            wait_until(Duration::from_secs(3), || {
+                let g = core.inner.lock();
+                !g.suspended_ui.contains_key(&pane_id)
+                    && g.panes.get(&pane_id).unwrap().ui.is_some()
+            }),
+            "notify_gui_consumer_ready after cooldown must auto-heal suspended UI"
+        );
+        assert!(wait_until(Duration::from_secs(3), || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.session_id == gui_sid && e.kind == "stdout")
+        }));
+        let post_heal_frames: Vec<(u64, u64)> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.session_id == gui_sid && e.kind == "stdout")
+            .map(|e| {
+                (
+                    e.seq.as_ref().unwrap().parse::<u64>().unwrap(),
+                    e.raw_bytes.as_ref().unwrap().parse::<u64>().unwrap(),
+                )
+            })
+            .collect();
+        assert!(
+            post_heal_frames[0].0 > max_seq_before,
+            "resumed dispatcher must preserve strictly monotonic seq on same gui_sid"
+        );
+        for (s, rb) in post_heal_frames {
+            let rec = ledger
+                .ack(
+                    &gui_sid,
+                    "c-live",
+                    &[AckRange {
+                        start_seq: s,
+                        end_seq: s,
+                        raw_bytes: rb,
+                    }],
+                )
+                .expect("original consumer c-live must remain valid after suspension heal");
+            assert_eq!(rec.released_frames, 1);
+        }
+
+        // 2. Trigger ②: Active WriteInput auto-heals immediately (<250ms) and delivers echo!
+        force_overflow(&mut next_synth_seq, 2);
+        events.lock().unwrap().clear();
+        fresh
+            .writer
+            .lock()
+            .write_all(b"echo HEALED_BY_WRITE_77\n")
+            .unwrap();
+        assert!(
+            wait_until(Duration::from_secs(3), || {
+                let pending: Vec<(u64, u64)> = events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| e.session_id == gui_sid && e.kind == "stdout")
+                    .filter_map(|e| {
+                        Some((
+                            e.seq.as_ref()?.parse().ok()?,
+                            e.raw_bytes.as_ref()?.parse().ok()?,
+                        ))
+                    })
+                    .collect();
+                for (s, rb) in pending {
+                    let _ = ledger.ack(
+                        &gui_sid,
+                        "c-live",
+                        &[AckRange {
+                            start_seq: s,
+                            end_seq: s,
+                            raw_bytes: rb,
+                        }],
+                    );
+                }
+                let decoded: String = events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| e.session_id == gui_sid && e.kind == "stdout")
+                    .filter_map(|e| {
+                        base64::engine::general_purpose::STANDARD
+                            .decode(&e.data)
+                            .ok()
+                    })
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .collect();
+                decoded.contains("HEALED_BY_WRITE_77")
+            }),
+            "WriteInput after UI overflow must auto-reattach UI and deliver echo on same gui_sid"
+        );
+
+        // 3. Trigger ③: resize_hosted_pane auto-heals suspended UI before resizing!
+        force_overflow(&mut next_synth_seq, 3);
+        assert_eq!(rt.resize_hosted_pane(&gui_sid, 110, 35), Ok(true));
+        assert!(
+            !core.inner.lock().suspended_ui.contains_key(&pane_id)
+                && core.inner.lock().panes.get(&pane_id).unwrap().ui.is_some()
+        );
+        let _ = ledger.reset(&gui_sid, "c-live");
+
+        // 4. Trigger ④ & ⑤: Disconnected UDS + suspended UI healed by heal_on_window_focus!
+        force_overflow(&mut next_synth_seq, 4);
+        core.manager.conn_for_host(&host_id).unwrap().close_client();
+        rt.heal_on_window_focus();
+        assert!(
+            wait_until(Duration::from_secs(3), || {
+                let g = core.inner.lock();
+                core.manager.conn_for_host(&host_id).is_some()
+                    && !g.suspended_ui.contains_key(&pane_id)
+                    && g.panes.get(&pane_id).unwrap().ui.is_some()
+            }),
+            "heal_on_window_focus must reconnect disconnected host and heal suspended UI"
+        );
+        let _ = ledger.reset(&gui_sid, "c-live");
+
+        // 5. Re-overflow rollback during heal_suspended_pane (pre_ui_overflowed == true):
+        //    must keep SuspendedUiState, refresh suspended_at, and NOT call close_session
+        //    so subsequent heal preserves monotonic seq and consumer "c-live"!
+        force_overflow(&mut next_synth_seq, 5);
+        let hseq_arc = Arc::clone(&core.inner.lock().panes.get(&pane_id).unwrap().history_seq);
+        let hseq_barrier = hseq_arc.lock();
+        let (c_heal, pid_heal) = (Arc::clone(&core), pane_id.clone());
+        let heal_jh = std::thread::spawn(move || {
+            crate::pty_tauri::hosted::unix_rt::heal_suspended_pane(&c_heal, &pid_heal, false);
+        });
+        assert!(wait_until(Duration::from_secs(3), || {
+            core.inner.lock().panes.get(&pane_id).unwrap().attaching_ui
+        }));
+        core.inner
+            .lock()
+            .panes
+            .get_mut(&pane_id)
+            .unwrap()
+            .push_pre_ui(999_999, vec![b'O'; 512 * 1024 + 32]);
+        drop(hseq_barrier);
+        heal_jh.join().unwrap();
+        assert!(
+            core.inner.lock().suspended_ui.contains_key(&pane_id)
+                && core.inner.lock().panes.get(&pane_id).unwrap().ui.is_none(),
+            "heal encountering pre_ui_overflowed must roll back into suspended_ui"
+        );
+        assert!(
+            ledger.snapshot().sessions.contains_key(&gui_sid),
+            "re-overflow rollback must preserve ledger session without close_session"
+        );
+        events.lock().unwrap().clear();
+        crate::pty_tauri::hosted::unix_rt::heal_suspended_pane(&core, &pane_id, false);
+        assert!(
+            !core.inner.lock().suspended_ui.contains_key(&pane_id)
+                && core.inner.lock().panes.get(&pane_id).unwrap().ui.is_some()
+        );
+        assert!(wait_until(Duration::from_secs(3), || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.session_id == gui_sid && e.kind == "stdout")
+        }));
+        let (s_final, rb_final) = {
+            let evs = events.lock().unwrap();
+            let f = evs
+                .iter()
+                .find(|e| e.session_id == gui_sid && e.kind == "stdout")
+                .unwrap();
+            (
+                f.seq.as_ref().unwrap().parse::<u64>().unwrap(),
+                f.raw_bytes.as_ref().unwrap().parse::<u64>().unwrap(),
+            )
+        };
+        assert!(s_final > max_seq_before);
+        assert_eq!(
+            ledger
+                .ack(
+                    &gui_sid,
+                    "c-live",
+                    &[AckRange {
+                        start_seq: s_final,
+                        end_seq: s_final,
+                        raw_bytes: rb_final,
+                    }],
+                )
+                .expect("consumer c-live must remain intact after re-overflow rollback")
+                .released_frames,
+            1
+        );
+
+        let mgr_shutdown = Arc::clone(&core.manager);
+        drop((fresh, core, rt));
+        mgr_shutdown.connect_existing_and_ensure_primary().unwrap();
+        let _ = mgr_shutdown.shutdown_all(1500);
+        host.join();
+    }
 }

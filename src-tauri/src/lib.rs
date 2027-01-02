@@ -1522,6 +1522,11 @@ pub fn run() {
         // 与 client rect 失步,全屏/最大化底部裁切,详见模块注释)。
         .on_window_event(|window, event| {
             fullscreen_watchdog::on_window_event(window, event);
+            if matches!(event, tauri::WindowEvent::Focused(true)) {
+                if let Some(pty) = window.app_handle().try_state::<pty_tauri::PtyState>() {
+                    pty.heal_hosted_on_focus();
+                }
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 if let Some(broker) = window
                     .app_handle()

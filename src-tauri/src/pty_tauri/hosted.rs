@@ -119,6 +119,8 @@ pub(crate) mod unix_rt {
     };
 
     pub(crate) const PRE_UI_BUF_MAX_BYTES: usize = 512 * 1024;
+    pub(crate) const PASSIVE_HEAL_COOLDOWN: std::time::Duration =
+        std::time::Duration::from_millis(250);
 
     pub(crate) struct SuspendedUiState {
         pub gui_session_id: String,
@@ -604,6 +606,269 @@ pub(crate) mod unix_rt {
                 }
             }
         }
+        let susp_pids: Vec<PaneId> = core
+            .inner
+            .lock()
+            .suspended_ui
+            .iter()
+            .filter(|(_, s)| &s.host_id == hid)
+            .map(|(pid, _)| pid.clone())
+            .collect();
+        for pid in susp_pids {
+            heal_suspended_pane_with_conn(core, conn, &pid);
+        }
+    }
+
+    pub(crate) fn heal_suspended_pane(core: &Arc<HostedRuntimeCore>, pid: &PaneId, passive: bool) {
+        struct PassiveGuard<'a>(&'a HostedRuntimeCore, &'a PaneId, bool);
+        impl Drop for PassiveGuard<'_> {
+            fn drop(&mut self) {
+                if self.2 {
+                    if let Some(s) = self.0.inner.lock().suspended_ui.get_mut(self.1) {
+                        s.healing = false;
+                    }
+                }
+            }
+        }
+        let _pg = PassiveGuard(core, pid, passive);
+        let hid = {
+            let g = core.inner.lock();
+            let Some(p) = (!g.is_stopping()).then(|| g.panes.get(pid)).flatten() else {
+                return;
+            };
+            let Some(s) = g.suspended_matching(p) else {
+                return;
+            };
+            if !p.alive.load(SeqCst)
+                || p.ui.is_some()
+                || (passive && s.suspended_at.elapsed() < PASSIVE_HEAL_COOLDOWN)
+            {
+                return;
+            }
+            p.host_id.clone()
+        };
+        if let Some(conn) = core
+            .manager
+            .conn_for_host(&hid)
+            .or_else(|| reconnect_live_host_and_reattach_ui(core, &hid))
+        {
+            heal_suspended_pane_with_conn(core, &conn, pid);
+        }
+    }
+
+    fn heal_suspended_pane_with_conn(
+        core: &Arc<HostedRuntimeCore>,
+        conn: &Arc<crate::pty_host_client::conn::HostConn>,
+        pid: &PaneId,
+    ) {
+        use super::super::hosted_reattach::{
+            detach_if_alive, drain_pre_ui_into_ui, push_initial_snapshot_chunks, replay_history,
+            reset_pre_ui, sync_history,
+        };
+        use super::super::hosted_ui::HOSTED_UI_CHANNEL_BOUND;
+        use kaya_pty_protocol::HostErrorCode as ErrCode;
+        use portable_pty::MasterPty as _;
+
+        let Some(lock) = core
+            .inner
+            .lock()
+            .panes
+            .get(pid)
+            .map(|p| Arc::clone(&p.ui_rpc_lock))
+        else {
+            return;
+        };
+        let _rpc_guard = lock.lock();
+        let prep = {
+            let mut g = core.inner.lock();
+            (!g.is_stopping() && conn.is_alive())
+                .then(|| {
+                    let s = g.suspended_ui.get(pid)?;
+                    let (hid, hs, sid, led, em) = (
+                        s.host_id.clone(),
+                        s.host_session_id.clone(),
+                        s.gui_session_id.clone(),
+                        Arc::clone(&s.ledger),
+                        Arc::clone(&s.emit_fn),
+                    );
+                    let p = g.panes.get_mut(pid).filter(|p| {
+                        p.host_id == hid
+                            && p.host_session_id == hs
+                            && Arc::ptr_eq(&p.ui_rpc_lock, &lock)
+                            && p.alive.load(SeqCst)
+                            && p.ui.is_none()
+                            && !p.attaching_ui
+                    })?;
+                    let sz = p.master.get_size().map_or((80, 24), |s| (s.cols, s.rows));
+                    let _ = reset_pre_ui(p, true);
+                    Some((
+                        hid,
+                        hs,
+                        sid,
+                        led,
+                        em,
+                        sz,
+                        p.ui_gen,
+                        Arc::clone(&p.history_entry),
+                        Arc::clone(&p.history_seq),
+                        Arc::clone(&p.agy_display),
+                    ))
+                })
+                .flatten()
+        };
+        let Some((hid, hs, sid, led, em, (cols, rows), gen, hist, hist_seq, agy)) = prep else {
+            return;
+        };
+        let clear_att = |core: &HostedRuntimeCore| {
+            let mut g = core.inner.lock();
+            if let Some(p) = g.panes.get_mut(pid).filter(|p| {
+                p.host_id == hid && p.host_session_id == hs && p.ui_gen == gen && p.attaching_ui
+            }) {
+                let _ = reset_pre_ui(p, false);
+                if let Some(s) = g.suspended_ui.get_mut(pid) {
+                    s.suspended_at = std::time::Instant::now();
+                }
+            } else {
+                g.exited_pre_ui.remove(&(hid.clone(), hs.clone()));
+            }
+        };
+        let req = ControlRequest::AttachUi {
+            host_session_id: hs.clone(),
+            cols,
+            rows,
+        };
+        match conn.rpc(&req, DEFAULT_RPC_TIMEOUT) {
+            Ok((
+                ControlResponse::AttachUiAck {
+                    host_session_id: ack_hs,
+                    snapshot_seq: sseq,
+                    vt_state_snapshot: vt,
+                    agy_status,
+                    ..
+                },
+                _,
+            )) if ack_hs == hs => {
+                let Ok(new_ui) = HostedUiDispatcher::spawn_staged_with_bound(
+                    sid.clone(),
+                    sseq,
+                    HOSTED_UI_CHANNEL_BOUND,
+                    led,
+                    Arc::clone(&em),
+                ) else {
+                    clear_att(core);
+                    detach_if_alive(conn, hs);
+                    return;
+                };
+                let mut vt_buf = Vec::new();
+                if !vt.is_empty() && !vt.starts_with(b"\x1b[?1049h") {
+                    vt_buf.extend_from_slice(b"\x1b[?1049l");
+                    vt_buf.extend_from_slice(&vt);
+                }
+                let snap_slice = if vt_buf.is_empty() { &vt[..] } else { &vt_buf };
+                let snap_ok =
+                    snap_slice.is_empty() || push_initial_snapshot_chunks(&new_ui, snap_slice);
+                let mut hseq = hist_seq.lock();
+                let (resumed, failed, keep_led, need_det, pre, ovf) = {
+                    let mut g = core.inner.lock();
+                    let still = g
+                        .panes
+                        .get(pid)
+                        .and_then(|p| g.suspended_matching(p))
+                        .is_some_and(|s| s.gui_session_id == sid);
+                    let valid = !g.is_stopping()
+                        && conn.is_alive()
+                        && still
+                        && g.panes.get(pid).is_some_and(|p| {
+                            p.host_id == hid
+                                && p.host_session_id == hs
+                                && p.ui_gen == gen
+                                && p.attaching_ui
+                        });
+                    if valid {
+                        let (ovf, pre) = {
+                            let p = g.panes.get_mut(pid).unwrap();
+                            (p.pre_ui_overflowed, reset_pre_ui(p, false))
+                        };
+                        if snap_ok
+                            && !ovf
+                            && !new_ui.is_finished()
+                            && drain_pre_ui_into_ui(&pre, sseq, &new_ui)
+                            && new_ui.activation_gate().activate()
+                        {
+                            let tok = Arc::new(Mutex::new(true));
+                            let p = g.panes.get_mut(pid).unwrap();
+                            (p.ui, p.ui_emit_fn, p.ui_credit_active) =
+                                (Some(new_ui), Some(em), Some(Arc::clone(&tok)));
+                            g.gui_to_pane
+                                .insert(sid, (pid.clone(), hid.clone(), hs.clone(), tok));
+                            let _ = g.take_suspended(core, pid);
+                            (true, None, true, false, pre, false)
+                        } else {
+                            if let Some(s) = g.suspended_ui.get_mut(pid) {
+                                s.suspended_at = std::time::Instant::now();
+                            }
+                            (false, Some(new_ui), true, true, pre, ovf)
+                        }
+                    } else {
+                        if let Some(p) = g.panes.get_mut(pid).filter(|p| {
+                            p.host_id == hid
+                                && p.host_session_id == hs
+                                && p.ui_gen == gen
+                                && p.attaching_ui
+                        }) {
+                            let _ = reset_pre_ui(p, false);
+                        } else {
+                            g.exited_pre_ui.remove(&(hid.clone(), hs.clone()));
+                        }
+                        (
+                            false,
+                            Some(new_ui),
+                            still,
+                            conn.is_alive(),
+                            VecDeque::new(),
+                            false,
+                        )
+                    }
+                };
+                if let Some(st) = agy_status.as_ref() {
+                    agy.lock().record_hosted_status(st);
+                }
+                sync_history(&hist, (cols, rows), &vt);
+                *hseq = (*hseq).max(sseq);
+                if ovf {
+                    if let Some(m) = pre.iter().map(|(s, _)| *s).max() {
+                        *hseq = (*hseq).max(m);
+                    }
+                } else if !pre.is_empty() {
+                    replay_history(&hist, &mut hseq, &pre);
+                }
+                drop(hseq);
+                if resumed {
+                    log_pty_host_health("info", "ui_overflow_resumed", &hid, Some(pid));
+                } else if let Some(u) = failed {
+                    if keep_led {
+                        let _ = u.detach_preserving_ledger_seq();
+                    } else {
+                        u.detach();
+                    }
+                    if need_det {
+                        detach_if_alive(conn, hs);
+                    }
+                }
+            }
+            Ok((
+                ControlResponse::Error {
+                    code: ErrCode::NotFound | ErrCode::SessionClosed,
+                    ..
+                },
+                _,
+            )) => {
+                clear_att(core);
+                core.manager.unregister_pane_if_match(pid, &hid, &hs);
+                super::super::hosted_events::on_session_exited(core, hid, hs, pid.clone());
+            }
+            _ => clear_att(core),
+        }
     }
 
     pub(crate) fn reconnect_live_host_and_reattach_ui(
@@ -716,6 +981,17 @@ pub(crate) mod unix_rt {
                 .conn_for_host(&host_id)
                 .or_else(|| reconnect_live_host_and_reattach_ui(&core, &host_id))
                 .ok_or("pty_host_disconnected")?;
+            if core.suspended_count.load(SeqCst) > 0 {
+                let pid = core
+                    .inner
+                    .lock()
+                    .session_to_pane
+                    .get(&(host_id.clone(), host_session_id.clone()))
+                    .cloned();
+                if let Some(p) = pid {
+                    heal_suspended_pane_with_conn(&core, &conn, &p);
+                }
+            }
             dispatch_write_rpc(&conn, &host_session_id, &req_seq, bytes)
         });
         Arc::new(Mutex::new(Box::new(HostPtyWriter::new(alive, dispatch))))
@@ -930,6 +1206,90 @@ pub(crate) mod unix_rt {
                 .as_ref()
                 .is_some_and(|c| note_credit_released_with_hook(c, sid, frames, bytes, || {}))
         }
+        pub(crate) fn notify_gui_consumer_ready(&self, gui_sid: &str) {
+            let Some(core) = self
+                .core
+                .as_ref()
+                .filter(|c| c.suspended_count.load(SeqCst) > 0)
+            else {
+                return;
+            };
+            let pid = {
+                let mut g = core.inner.lock();
+                let pid = (!g.is_stopping())
+                    .then(|| {
+                        g.suspended_ui
+                            .iter()
+                            .find(|(_, s)| s.gui_session_id == gui_sid)
+                            .map(|(p, _)| p.clone())
+                    })
+                    .flatten();
+                let Some(pid) = pid else { return };
+                let ok = g
+                    .panes
+                    .get(&pid)
+                    .is_some_and(|p| p.alive.load(SeqCst) && p.ui.is_none() && !p.attaching_ui);
+                let Some(s) = g.suspended_ui.get_mut(&pid).filter(|s| {
+                    ok && !s.healing && s.suspended_at.elapsed() >= PASSIVE_HEAL_COOLDOWN
+                }) else {
+                    return;
+                };
+                s.healing = true;
+                pid
+            };
+            let (weak, p2) = (Arc::downgrade(core), pid.clone());
+            if std::thread::Builder::new()
+                .name("pty-host-ui-heal".into())
+                .spawn(move || {
+                    if let Some(c) = weak.upgrade() {
+                        heal_suspended_pane(&c, &p2, true);
+                    }
+                })
+                .is_err()
+            {
+                if let Some(s) = core.inner.lock().suspended_ui.get_mut(&pid) {
+                    s.healing = false;
+                }
+            }
+        }
+        pub(crate) fn heal_on_window_focus(&self) {
+            let Some(core) = self.core.as_ref() else {
+                return;
+            };
+            let (hosts, pids) = {
+                let g = core.inner.lock();
+                if g.is_stopping() {
+                    return;
+                }
+                let hs: HashSet<_> = g
+                    .panes
+                    .values()
+                    .filter(|p| {
+                        p.alive.load(SeqCst)
+                            && !g.cleared_hosts.contains(&p.host_id)
+                            && core.manager.conn_for_host(&p.host_id).is_none()
+                    })
+                    .map(|p| p.host_id.clone())
+                    .collect();
+                (hs, g.suspended_ui.keys().cloned().collect::<Vec<_>>())
+            };
+            if hosts.is_empty() && pids.is_empty() {
+                return;
+            }
+            let weak = Arc::downgrade(core);
+            let _ = std::thread::Builder::new()
+                .name("pty-host-focus-heal".into())
+                .spawn(move || {
+                    if let Some(c) = weak.upgrade() {
+                        for hid in hosts {
+                            let _ = reconnect_live_host_and_reattach_ui(&c, &hid);
+                        }
+                        for pid in pids {
+                            heal_suspended_pane(&c, &pid, false);
+                        }
+                    }
+                });
+        }
         pub(crate) fn live_pane_ids(&self) -> Vec<String> {
             self.core
                 .as_ref()
@@ -992,6 +1352,8 @@ mod stub_rt {
         pub(crate) fn note_credit_released(&self, _: &str, _: u64, _: u64) -> bool {
             false
         }
+        pub(crate) fn notify_gui_consumer_ready(&self, _: &str) {}
+        pub(crate) fn heal_on_window_focus(&self) {}
         pub(crate) fn live_pane_ids(&self) -> Vec<String> {
             Vec::new()
         }
