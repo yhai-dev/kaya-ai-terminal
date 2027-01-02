@@ -562,6 +562,18 @@ impl TaskQueueTool {
         use crate::coordination::source::{ActorKind, DecisionKind, Trust};
         let args: TaskQueueArgs = serde_json::from_value(raw)
             .map_err(|_| ToolError::InvalidArgs("invalid_coordination_request".into()))?;
+        if super::is_read_only_mutations_blocked()
+            && matches!(
+                args.action.as_str(),
+                "create" | "dispatch" | "report" | "reflect" | "propose_plan" | "propose_adopt"
+            )
+        {
+            return Err(super::read_only_mutation_denied(
+                "task_queue",
+                args.action.as_str(),
+                locale,
+            ));
+        }
         let writer_epoch = authority.writer_epoch;
         let result = match args.action.as_str() {
             "report" | "reflect"
@@ -1217,6 +1229,16 @@ impl Tool for TaskQueueTool {
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
         match args.action.as_str() {
             "list" => Ok(self.list_result(locale)),
+            action @ ("create" | "dispatch" | "report" | "reflect" | "propose_plan"
+            | "propose_adopt")
+                if super::is_read_only_mutations_blocked() =>
+            {
+                Err(super::read_only_mutation_denied(
+                    "task_queue",
+                    action,
+                    locale,
+                ))
+            }
             "create" => self.create(&args, locale),
             "dispatch" => self.dispatch(&args, locale),
             "report" => self.report(&args, locale),

@@ -26,12 +26,43 @@ use crate::remote::peer_protocol::{
 };
 
 tokio::task_local! { static REMOTE_BRIDGE_BLOCKED: bool; }
+tokio::task_local! { static READ_ONLY_MUTATIONS_BLOCKED: bool; }
 type Rb<'a> = Option<&'a dyn RemoteAgentBridge>;
 pub(crate) fn effective_remote_bridge(b: Rb<'_>) -> Rb<'_> {
     b.filter(|_| !REMOTE_BRIDGE_BLOCKED.try_with(|v| *v).unwrap_or(false))
 }
 pub(crate) async fn scope_block_remote_bridge<F: core::future::Future>(b: bool, f: F) -> F::Output {
     REMOTE_BRIDGE_BLOCKED.scope(b, f).await
+}
+pub(crate) fn is_read_only_mutations_blocked() -> bool {
+    READ_ONLY_MUTATIONS_BLOCKED
+        .try_with(|v| *v)
+        .unwrap_or(false)
+}
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) async fn scope_read_only_mutations<F: core::future::Future>(
+    enforced: bool,
+    f: F,
+) -> F::Output {
+    READ_ONLY_MUTATIONS_BLOCKED.scope(enforced, f).await
+}
+pub(crate) fn read_only_mutation_denied(
+    tool: &str,
+    action: &str,
+    locale: crate::llm::locale::Locale,
+) -> ToolError {
+    ToolError::Denied {
+        stage: DeniedStage::Policy,
+        reason: if locale.is_zh() {
+            format!(
+                "只读模式禁止执行 {tool} 变更动作 '{action}'；请切换至工作区或完全权限模式后再试"
+            )
+        } else {
+            format!(
+                "read-only mode denies {tool} mutation action '{action}'; switch to workspace or full-access mode to proceed"
+            )
+        },
+    }
 }
 #[derive(Debug)]
 pub(crate) enum ResolvedToolTarget {
@@ -601,3 +632,7 @@ mod tests {
         assert!(dev_name.contains("[REDACTED:"), "{dev_name}");
     }
 }
+
+#[cfg(test)]
+#[path = "read_only_mutations_test.rs"]
+mod read_only_mutations_tests;

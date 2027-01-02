@@ -263,6 +263,9 @@ impl Tool for TaskListTool {
         match args.action.as_deref() {
             // 缺省 action = 旧行为(向后兼容:旧会话只发无参 list 形态)。
             None | Some("list") => Ok(self.list_result(locale)),
+            Some("create") if super::is_read_only_mutations_blocked() => Err(
+                super::read_only_mutation_denied("task_list", "create", locale),
+            ),
             Some("create") => self.create(&args, locale),
             Some(other) => Err(ToolError::InvalidArgs(format!("unknown action: {other}"))),
         }

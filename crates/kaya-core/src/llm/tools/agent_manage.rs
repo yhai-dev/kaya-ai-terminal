@@ -404,6 +404,16 @@ impl Tool for AgentManageTool {
                     metadata: Some(json!({ "queried": args.agent_id })),
                 })
             }
+            // 只读模式拦截全部变更动作（仅保留 status 查询）。
+            action @ ("install" | "update" | "uninstall")
+                if super::is_read_only_mutations_blocked() =>
+            {
+                Err(super::read_only_mutation_denied(
+                    "agent_manage",
+                    action,
+                    locale,
+                ))
+            }
             // action 展示词按 locale:zh「安装/更新/卸载」,en 用英文动词。
             "install" => {
                 let word = if locale.is_zh() { "安装" } else { "install" };
