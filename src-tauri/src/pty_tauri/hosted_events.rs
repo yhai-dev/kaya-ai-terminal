@@ -6,7 +6,8 @@
 mod unix_events {
     use super::super::{
         hosted::unix_rt::{
-            retire_credit_token, HostedPaneState, HostedRuntimeCore, HostedRuntimeInner,
+            log_pty_host_health, retire_credit_token, HostedPaneState, HostedRuntimeCore,
+            HostedRuntimeInner, SuspendedUiState,
         },
         hosted_scrollback::retire_hosted_scrollback,
         hosted_ui::HostedUiEvent,
@@ -87,6 +88,7 @@ mod unix_events {
         data: Vec<u8>,
     ) {
         let mut overflow = None;
+        let mut stale_susp = None;
         let history = {
             let mut g = core.inner.lock();
             if g.is_stopping() || g.cleared_hosts.contains(&host_id) {
@@ -120,11 +122,30 @@ mod unix_events {
                 p.ui_emit_fn = None;
                 p.ui_gen = p.ui_gen.wrapping_add(1);
                 let (gen, lock) = (p.ui_gen, Arc::clone(&p.ui_rpc_lock));
-                if let Some(ref u) = taken {
-                    let sid = u.gui_session_id.clone();
-                    g.gui_to_pane.remove(&sid);
+                if let Some(u) = taken {
+                    if u.is_active() {
+                        let (gui_sid, ledger, emit_fn) = u.detach_preserving_ledger_seq();
+                        g.gui_to_pane.remove(&gui_sid);
+                        let prev = g.put_suspended(
+                            core,
+                            pid.clone(),
+                            SuspendedUiState {
+                                gui_session_id: gui_sid.clone(),
+                                host_id: host_id.clone(),
+                                host_session_id: hs.clone(),
+                                ledger,
+                                emit_fn,
+                                suspended_at: std::time::Instant::now(),
+                                healing: false,
+                            },
+                        );
+                        stale_susp = prev.filter(|old| old.gui_session_id != gui_sid);
+                        overflow = Some((None, token, pid, gen, lock));
+                    } else {
+                        g.gui_to_pane.remove(&u.gui_session_id);
+                        overflow = Some((Some(u), token, pid, gen, lock));
+                    }
                 }
-                overflow = taken.map(|u| (u, token, pid, gen, lock));
             }
             hist
         };
@@ -138,8 +159,15 @@ mod unix_events {
                 .feed(&data);
         }
         drop(last);
-        if let Some((ui, token, pid, gen, rpc_lock)) = overflow {
-            ui.detach();
+        if let Some(old) = stale_susp {
+            old.ledger.close_session(&old.gui_session_id);
+        }
+        if let Some((unactivated_ui, token, pid, gen, rpc_lock)) = overflow {
+            if let Some(u) = unactivated_ui {
+                u.detach();
+            } else {
+                log_pty_host_health("warn", "ui_overflow_suspended", &host_id, Some(&pid));
+            }
             retire_credit_token(core, token, &host_id, &hs);
             spawn_serialized_overflow_detach(Weak::clone(weak), pid, host_id, hs, gen, rpc_lock);
         }
@@ -204,7 +232,7 @@ mod unix_events {
         pane_id: PaneId,
     ) {
         let key = (host_id.clone(), hs.clone());
-        let (removed, pruned, extra_drain) = {
+        let (removed, pruned, extra_drain, exited_susp) = {
             let mut g = core.inner.lock();
             let pruned = g.prune_finished_draining();
             let record = !g.is_stopping() && !g.cleared_hosts.contains(&host_id);
@@ -228,8 +256,10 @@ mod unix_events {
                 .is_some_and(|p| p.host_id == host_id && p.host_session_id == hs);
             let mut removed = ok.then(|| g.panes.remove(&pane_id)).flatten();
             let mut extra_drain = None;
+            let mut exited_susp = None;
             if let Some(ref mut p) = removed {
                 p.alive.store(false, SeqCst);
+                let old_susp = g.take_suspended_matching(core, &pane_id, &host_id, &hs);
                 if record && p.attaching_ui && (!p.pre_ui_buf.is_empty() || p.pre_ui_overflowed) {
                     let buffered = g
                         .exited_pre_ui
@@ -259,12 +289,30 @@ mod unix_events {
                     } else {
                         g.draining.insert(sid, drain)
                     };
+                    if let Some(s) = old_susp {
+                        exited_susp = Some((s, false));
+                    }
+                } else if let Some(s) = old_susp {
+                    exited_susp = Some((s, record));
                 }
                 g.boot_agents.remove(pane_id.as_str());
             }
-            (removed, pruned, extra_drain)
+            (removed, pruned, extra_drain, exited_susp)
         };
         drop((pruned, extra_drain));
+        if let Some((s, emit_eof)) = exited_susp {
+            s.ledger.close_session(&s.gui_session_id);
+            if emit_eof {
+                let _ = (s.emit_fn)(HostedUiEvent {
+                    session_id: s.gui_session_id,
+                    kind: "eof".into(),
+                    data: String::new(),
+                    seq: None,
+                    raw_bytes: None,
+                    agy_query: None,
+                });
+            }
+        }
         let Some(mut pane) = removed else {
             return;
         };

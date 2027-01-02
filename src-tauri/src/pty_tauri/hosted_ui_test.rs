@@ -267,3 +267,80 @@ fn staged_dispatcher_holds_initial_bytes_until_activated_and_emits_zero_on_cance
         .iter()
         .any(|e| e.session_id == "gui-staged-ok" && e.kind == "eof"));
 }
+
+#[test]
+fn detach_preserving_ledger_seq_retains_monotonic_seq_and_consumer_with_zero_eof() {
+    let ledger = Arc::new(ParserCreditLedger::new(CreditBudgets {
+        per_session_bytes: 32,
+        per_session_frames: 1,
+        global_bytes: 64,
+        global_frames: 2,
+    }));
+    let events = Arc::new(Mutex::new(Vec::<HostedUiEvent>::new()));
+    let ev_cb = Arc::clone(&events);
+    let emit: HostedUiEmitFn = Arc::new(move |ev| {
+        ev_cb.lock().push(ev);
+        Ok(())
+    });
+
+    let disp1 = HostedUiDispatcher::spawn_with_bound(
+        "gui-susp-seq".into(),
+        0,
+        4,
+        Arc::clone(&ledger),
+        Arc::clone(&emit),
+    )
+    .unwrap();
+    let _ = ledger.reset("gui-susp-seq", "c-keep");
+    let waits0 = ledger.reserve_wait_count();
+    assert!(disp1.push_output(1, b"FIRST".to_vec()));
+    assert!(wait_until(Duration::from_secs(2), || {
+        events.lock().len() == 1
+    }));
+    assert_eq!(events.lock()[0].seq.as_deref(), Some("1"));
+    assert!(disp1.push_output(2, b"BLOCKED".to_vec()));
+    assert!(ledger.wait_for_reserve_waits(waits0 + 1, Duration::from_secs(2)));
+
+    let (sid, led2, emit2) = disp1.detach_preserving_ledger_seq();
+    assert_eq!(sid, "gui-susp-seq");
+    let snap = ledger.snapshot();
+    assert_eq!(snap.global_frames, 0);
+    assert_eq!(snap.global_bytes, 0);
+    let sess = snap
+        .sessions
+        .get("gui-susp-seq")
+        .expect("suspended session must stay registered in ledger");
+    assert_eq!(sess.outstanding_frames, 0);
+    assert_eq!(sess.outstanding_bytes, 0);
+    assert!(!events.lock().iter().any(|e| e.kind == "eof"));
+
+    // Spawn 2nd generation on the SAME gui_session_id without calling reset():
+    // seq must continue at >= 2 and original consumer "c-keep" must successfully ack!
+    let disp2 = HostedUiDispatcher::spawn_with_bound(sid, 2, 4, led2, emit2).unwrap();
+    assert!(disp2.push_output(3, b"RESUMED".to_vec()));
+    assert!(wait_until(Duration::from_secs(2), || {
+        events.lock().len() == 2
+    }));
+    let (seq2, raw2) = {
+        let evs = events.lock();
+        (
+            evs[1].seq.as_ref().unwrap().parse::<u64>().unwrap(),
+            evs[1].raw_bytes.as_ref().unwrap().parse::<u64>().unwrap(),
+        )
+    };
+    assert!(seq2 >= 2, "seq must strictly advance past generation 1");
+    let rec = ledger
+        .ack(
+            "gui-susp-seq",
+            "c-keep",
+            &[AckRange {
+                start_seq: seq2,
+                end_seq: seq2,
+                raw_bytes: raw2,
+            }],
+        )
+        .expect("consumer c-keep must remain valid across detach_preserving_ledger_seq");
+    assert_eq!(rec.released_frames, 1);
+    disp2.detach_and_join();
+    assert!(!ledger.snapshot().sessions.contains_key("gui-susp-seq"));
+}

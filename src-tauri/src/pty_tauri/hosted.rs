@@ -120,6 +120,16 @@ pub(crate) mod unix_rt {
 
     pub(crate) const PRE_UI_BUF_MAX_BYTES: usize = 512 * 1024;
 
+    pub(crate) struct SuspendedUiState {
+        pub gui_session_id: String,
+        pub host_id: HostId,
+        pub host_session_id: HostSessionId,
+        pub ledger: Arc<kaya_core::pty::parser_credit::ParserCreditLedger>,
+        pub emit_fn: HostedUiEmitFn,
+        pub suspended_at: std::time::Instant,
+        pub healing: bool,
+    }
+
     pub(crate) struct HostedPaneState {
         pub pane_id: PaneId,
         pub host_id: HostId,
@@ -179,6 +189,7 @@ pub(crate) mod unix_rt {
         pub shutdown_epoch: u64,
         pub last_error: Option<String>,
         pub panes: HashMap<PaneId, HostedPaneState>,
+        pub suspended_ui: HashMap<PaneId, SuspendedUiState>,
         pub session_to_pane: HashMap<(HostId, HostSessionId), PaneId>,
         pub gui_to_pane: HashMap<String, (PaneId, HostId, HostSessionId, Arc<Mutex<bool>>)>,
         pub boot_agents: HashMap<String, String>,
@@ -220,6 +231,50 @@ pub(crate) mod unix_rt {
                 .filter_map(|k| self.draining.remove(&k))
                 .collect()
         }
+        pub(crate) fn suspended_matching(&self, p: &HostedPaneState) -> Option<&SuspendedUiState> {
+            self.suspended_ui
+                .get(&p.pane_id)
+                .filter(|s| s.host_id == p.host_id && s.host_session_id == p.host_session_id)
+        }
+        pub(crate) fn put_suspended(
+            &mut self,
+            core: &HostedRuntimeCore,
+            pid: PaneId,
+            st: SuspendedUiState,
+        ) -> Option<SuspendedUiState> {
+            let prev = self.suspended_ui.insert(pid, st);
+            core.suspended_count.store(self.suspended_ui.len(), SeqCst);
+            prev
+        }
+        pub(crate) fn take_suspended(
+            &mut self,
+            core: &HostedRuntimeCore,
+            pid: &PaneId,
+        ) -> Option<SuspendedUiState> {
+            let prev = self.suspended_ui.remove(pid);
+            core.suspended_count.store(self.suspended_ui.len(), SeqCst);
+            prev
+        }
+        pub(crate) fn take_suspended_matching(
+            &mut self,
+            core: &HostedRuntimeCore,
+            pid: &PaneId,
+            hid: &HostId,
+            hs: &HostSessionId,
+        ) -> Option<SuspendedUiState> {
+            self.suspended_ui
+                .get(pid)
+                .is_some_and(|s| &s.host_id == hid && &s.host_session_id == hs)
+                .then(|| self.take_suspended(core, pid))
+                .flatten()
+        }
+        pub(crate) fn drain_suspended(
+            &mut self,
+            core: &HostedRuntimeCore,
+        ) -> Vec<SuspendedUiState> {
+            core.suspended_count.store(0, SeqCst);
+            self.suspended_ui.drain().map(|(_, s)| s).collect()
+        }
     }
 
     pub(crate) struct HostedRuntimeCore {
@@ -228,6 +283,7 @@ pub(crate) mod unix_rt {
         pub credit_sender: Arc<HostedFlowCreditSender>,
         pub connect_gate: Arc<Mutex<()>>,
         pub reconnecting_hosts: Mutex<HashMap<HostId, bool>>,
+        pub suspended_count: std::sync::atomic::AtomicUsize,
         pub inner: Mutex<HostedRuntimeInner>,
         teardown_done: AtomicBool,
         #[cfg(test)]
@@ -297,7 +353,7 @@ pub(crate) mod unix_rt {
 
     impl HostedRuntimeCore {
         fn drain_nonblocking(&self) {
-            let (uis, drains, retire) = {
+            let (uis, susp, drains, retire) = {
                 let mut g = self.inner.lock();
                 g.shutting_down = true;
                 g.session_to_pane.clear();
@@ -311,6 +367,7 @@ pub(crate) mod unix_rt {
                 for (_, cancelled) in g.inflight_attaches.values_mut() {
                     *cancelled = true;
                 }
+                let susp = g.drain_suspended(self);
                 let (mut uis, mut retire) = (Vec::new(), Vec::new());
                 for (_, mut p) in g.panes.drain() {
                     uis.extend(p.ui.take());
@@ -324,9 +381,12 @@ pub(crate) mod unix_rt {
                     ));
                 }
                 let drains: Vec<_> = g.draining.drain().map(|(_, h)| h).collect();
-                (uis, drains, retire)
+                (uis, susp, drains, retire)
             };
             uis.into_iter().for_each(HostedUiDispatcher::detach);
+            for s in susp {
+                s.ledger.close_session(&s.gui_session_id);
+            }
             drop(drains);
             for (path, owner, fg, tok, hid, hs) in retire {
                 retire_hosted_scrollback(&path, &owner);
@@ -730,6 +790,7 @@ pub(crate) mod unix_rt {
                     credit_sender,
                     connect_gate: Arc::new(Mutex::new(())),
                     reconnecting_hosts: Mutex::new(HashMap::new()),
+                    suspended_count: std::sync::atomic::AtomicUsize::new(0),
                     inner: Mutex::new(HostedRuntimeInner::default()),
                     teardown_done: AtomicBool::new(false),
                     #[cfg(test)]
@@ -1081,11 +1142,18 @@ impl HostedRuntime {
         drop(conn);
         out
     }
-    fn pane_ui_state(p: &unix_rt::HostedPaneState) -> HostedPaneGuiState {
-        match &p.ui {
-            Some(u) => HostedPaneGuiState::LiveGui(u.gui_session_id.clone()),
-            None if p.attaching_ui => HostedPaneGuiState::AttachingUi,
-            None => HostedPaneGuiState::LiveBackend,
+    fn pane_ui_state(
+        g: &unix_rt::HostedRuntimeInner,
+        p: &unix_rt::HostedPaneState,
+    ) -> HostedPaneGuiState {
+        if let Some(u) = &p.ui {
+            HostedPaneGuiState::LiveGui(u.gui_session_id.clone())
+        } else if let Some(s) = g.suspended_matching(p) {
+            HostedPaneGuiState::LiveGui(s.gui_session_id.clone())
+        } else if p.attaching_ui {
+            HostedPaneGuiState::AttachingUi
+        } else {
+            HostedPaneGuiState::LiveBackend
         }
     }
     /// 仅查 `core.inner.panes` 的关闭态快照（不依赖 `conn.is_alive()`，以处理瞬时断连时的残留窗格）。
@@ -1100,7 +1168,7 @@ impl HostedRuntime {
             .then(|| {
                 g.panes
                     .get(&pid)
-                    .map(|p| (Arc::clone(&p.domain), Self::pane_ui_state(p)))
+                    .map(|p| (Arc::clone(&p.domain), Self::pane_ui_state(&g, p)))
             })
             .flatten()
     }
@@ -1124,7 +1192,7 @@ impl HostedRuntime {
                             && p.host_session_id == hs
                             && p.alive.load(std::sync::atomic::Ordering::SeqCst)
                     })
-                    .map(|p| (Arc::clone(&p.domain), Self::pane_ui_state(p)))
+                    .map(|p| (Arc::clone(&p.domain), Self::pane_ui_state(&g, p)))
             }
         };
         drop(conn);
