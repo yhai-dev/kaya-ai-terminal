@@ -105,6 +105,87 @@ impl NativeTurnPreferences {
         self.permission_mode.rank() > CodexPermissionMode::AskWorkspace.rank()
             || self.allow_external_ecosystem
     }
+
+    /// 供 `UntrustedIsolated` 回合在入口主动清洗提权偏好，避免前端默认开启外部生态时误报 `PermissionDenied`。
+    pub const fn sanitized_for_untrusted(self) -> Self {
+        Self {
+            permission_mode: CodexPermissionMode::ReadOnly,
+            collaboration_mode: self.collaboration_mode,
+            reasoning_effort: self.reasoning_effort,
+            allow_external_ecosystem: false,
+        }
+    }
+}
+
+/// 桌面 Chat 回合的 wire 显式分类（可选缺省字段，旧调用方缺省时 fail-closed 归入 `UntrustedIsolated`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopTurnKind {
+    InteractiveUser,
+    GrantResume,
+    Scheduled,
+    UntrustedIsolated,
+}
+
+/// 桌面 Chat 回合唯一闭式强类型分类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DesktopTurnClass {
+    InteractiveUser,
+    GrantResume,
+    Scheduled,
+    UntrustedIsolated,
+}
+
+impl DesktopTurnClass {
+    pub const fn is_trusted(self) -> bool {
+        !matches!(self, Self::UntrustedIsolated)
+    }
+
+    pub const fn is_unattended(self) -> bool {
+        matches!(self, Self::Scheduled)
+    }
+}
+
+/// 解析桌面回合分类所需的全部信号（单一解析入口，杜绝调用方散落布尔组合）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DesktopTurnClassInput<'a> {
+    pub turn_kind: Option<DesktopTurnKind>,
+    pub host_turn: bool,
+    pub read_only_report: bool,
+    pub has_queue_item_ids: bool,
+    pub has_inline_optimize_attempt: bool,
+    pub has_interaction_notice: bool,
+    pub caller_window_label: Option<&'a str>,
+}
+
+/// 单一闭式桌面回合分类器（fail-closed）：
+/// 凡消费不可信屏幕、未显式声明受信任 `GrantResume`/`Scheduled` 的 `host_turn`、
+/// 或非 `"main"` 窗口发起的自动化回合，一律归入 `DesktopTurnClass::UntrustedIsolated`。
+pub fn resolve_desktop_turn_class(input: &DesktopTurnClassInput<'_>) -> DesktopTurnClass {
+    let is_main = input.caller_window_label == Some("main");
+    if input.read_only_report
+        || input.has_queue_item_ids
+        || input.has_inline_optimize_attempt
+        || input.has_interaction_notice
+        || input.turn_kind == Some(DesktopTurnKind::UntrustedIsolated)
+    {
+        return DesktopTurnClass::UntrustedIsolated;
+    }
+    match input.turn_kind {
+        Some(DesktopTurnKind::GrantResume) if is_main => DesktopTurnClass::GrantResume,
+        Some(DesktopTurnKind::Scheduled) if is_main => DesktopTurnClass::Scheduled,
+        Some(DesktopTurnKind::GrantResume | DesktopTurnKind::Scheduled) => {
+            DesktopTurnClass::UntrustedIsolated
+        }
+        Some(DesktopTurnKind::InteractiveUser) | None => {
+            if input.host_turn {
+                DesktopTurnClass::UntrustedIsolated
+            } else {
+                DesktopTurnClass::InteractiveUser
+            }
+        }
+        Some(DesktopTurnKind::UntrustedIsolated) => DesktopTurnClass::UntrustedIsolated,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
