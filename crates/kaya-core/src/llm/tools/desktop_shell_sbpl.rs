@@ -73,6 +73,14 @@ fn norm_sbpl_path(path: &Path) -> PathBuf {
     tail.into_iter().rev().fold(base, |a, s| a.join(s))
 }
 
+#[cfg(target_os = "macos")]
+fn lexical_norm(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => norm_sbpl_path(parent).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// 生成 macOS Seatbelt 闭式 SBPL（严格遵循 last-match-wins：先 `allow`，末尾追加宿主控制面 `deny`）。
 #[cfg(target_os = "macos")]
 pub(crate) fn build_desktop_shell_sbpl(
@@ -83,16 +91,28 @@ pub(crate) fn build_desktop_shell_sbpl(
 ) -> String {
     let mut s = String::from(
         "(version 1)\n(allow default)\n(deny file-write* (with no-log))\n\
+         (deny file-link file-clone (with no-log))\n\
          (allow file-write* (literal \"/dev/null\") (literal \"/dev/dtracehelper\") (literal \"/dev/tty\")",
     );
-    if let Some(cwd) = writable_cwd {
-        for r in BTreeSet::from([
+    let writable = writable_cwd.map(|cwd| {
+        BTreeSet::from([
             norm_sbpl_path(cwd),
             norm_sbpl_path(Path::new("/private/tmp")),
             norm_sbpl_path(ext_tmp),
-        ]) {
-            s.push_str(&format!(" (subpath \"{}\")", escape_sbpl_literal(&r)));
+        ])
+    });
+    if let Some(roots) = &writable {
+        for r in roots {
+            s.push_str(&format!(" (subpath \"{}\")", escape_sbpl_literal(r)));
         }
+    }
+    s.push_str(")\n");
+    if let Some(roots) = &writable {
+        s.push_str("(allow file-link file-clone");
+        for r in roots {
+            s.push_str(&format!(" (subpath \"{}\")", escape_sbpl_literal(r)));
+        }
+        s.push_str(")\n");
     }
     let mut deny = BTreeSet::new();
     let derived = kaya
@@ -101,21 +121,41 @@ pub(crate) fn build_desktop_shell_sbpl(
         .filter(|x| x.eq_ignore_ascii_case(".kaya"))
         .and_then(|_| kaya.parent());
     for h in [home, derived].into_iter().flatten() {
-        let raw = norm_sbpl_path(h).join(".kaya-host");
-        deny.insert(raw.clone());
-        deny.insert(norm_sbpl_path(&raw));
+        for root in BTreeSet::from([lexical_norm(h), norm_sbpl_path(h)]) {
+            let raw = root.join(".kaya-host");
+            deny.insert(raw.clone());
+            deny.insert(norm_sbpl_path(&raw));
+        }
     }
-    let nk = norm_sbpl_path(kaya);
-    for sub in HOST_CONTROL_KAYA_SUBPATHS {
-        let raw = nk.join(sub);
-        deny.insert(raw.clone());
-        deny.insert(norm_sbpl_path(&raw));
+    for root in BTreeSet::from([lexical_norm(kaya), norm_sbpl_path(kaya)]) {
+        for sub in HOST_CONTROL_KAYA_SUBPATHS {
+            let raw = root.join(sub);
+            deny.insert(raw.clone());
+            deny.insert(norm_sbpl_path(&raw));
+        }
     }
-    s.push_str(")\n(deny file-read* file-write* file-map-executable process-exec (with no-log)");
-    for p in deny {
-        s.push_str(&format!(" (subpath \"{}\")", escape_sbpl_literal(&p)));
+    s.push_str(
+        "(deny file-read* file-write* file-link file-clone file-map-executable process-exec (with no-log)",
+    );
+    for p in &deny {
+        s.push_str(&format!(" (subpath \"{}\")", escape_sbpl_literal(p)));
     }
     s.push_str(")\n");
+    let mut unlink_ancestors = BTreeSet::new();
+    for p in &deny {
+        for anc in p.ancestors().skip(1) {
+            if anc != Path::new("/") && !anc.as_os_str().is_empty() {
+                unlink_ancestors.insert(anc.to_path_buf());
+            }
+        }
+    }
+    if !unlink_ancestors.is_empty() {
+        s.push_str("(deny file-write-unlink (with no-log)");
+        for anc in unlink_ancestors {
+            s.push_str(&format!(" (literal \"{}\")", escape_sbpl_literal(&anc)));
+        }
+        s.push_str(")\n");
+    }
     s
 }
 
