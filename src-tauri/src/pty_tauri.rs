@@ -1781,6 +1781,7 @@ pub fn shell_output_ack(
             receipt.released_bytes,
         );
     }
+    state.hosted().notify_gui_consumer_ready(&args.session_id);
     Ok(())
 }
 
@@ -1814,6 +1815,7 @@ pub fn shell_output_reset(
                     .hosted()
                     .note_credit_released(&args.session_id, frames, bytes);
             }
+            state.hosted().notify_gui_consumer_ready(&args.session_id);
             Some(through_seq.to_string())
         }
         kaya_core::pty::parser_credit::ResetOutcome::UnknownSession => None,
@@ -2176,6 +2178,10 @@ impl PtyState {
     #[allow(dead_code)]
     pub(crate) fn detach_hosted_clients(&self) {
         self.hosted().detach_all_clients();
+    }
+
+    pub(crate) fn heal_hosted_on_focus(&self) {
+        self.hosted().heal_on_window_focus();
     }
 
     /// 只读身份快照；必须仍是 writer store 中同一活域和 writer。
