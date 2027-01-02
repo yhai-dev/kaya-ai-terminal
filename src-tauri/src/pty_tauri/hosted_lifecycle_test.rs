@@ -2024,7 +2024,7 @@ mod unix_tests {
             .unwrap();
         }
 
-        let (drop_conn1_tx, drop_conn1_rx) = mpsc::channel::<()>();
+        let (drop_conn_tx, drop_conn_rx) = mpsc::channel::<usize>();
         let stop_srv = Arc::new(AtomicBool::new(false));
         let resize_seen = Arc::new(Mutex::new(Vec::<(u16, u16)>::new()));
         let (st_s, rs_s, hid_s, sha_s) = (
@@ -2044,12 +2044,13 @@ mod unix_tests {
                 };
                 conn_idx += 1;
                 let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(10)));
                 while !st_s.load(SeqCst) {
-                    if conn_idx == 1 && drop_conn1_rx.try_recv().is_ok() {
-                        // Unexpected server-side UDS disconnect (no DetachClient, zero client WriteInput)!
-                        let _ = stream.shutdown(std::net::Shutdown::Both);
-                        break;
+                    if let Ok(target_idx) = drop_conn_rx.try_recv() {
+                        if target_idx == conn_idx {
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                            break;
+                        }
                     }
                     let frame = match recv_frame_with_fd(&stream) {
                         Ok(Some(f)) => f,
@@ -2110,6 +2111,11 @@ mod unix_tests {
                         ControlRequest::AttachUi {
                             host_session_id, ..
                         } => {
+                            if conn_idx == 2 {
+                                // [B1] Simulate mid-reconnect second UDS drop right on AttachUi!
+                                let _ = stream.shutdown(std::net::Shutdown::Both);
+                                break;
+                            }
                             let seq = (conn_idx as u64) * 10;
                             let snap = format!("SNAP_CONN_{conn_idx}\r\n").into_bytes();
                             let r = ControlResponse::AttachUiAck {
@@ -2124,7 +2130,7 @@ mod unix_tests {
                                 FrameKind::ControlResp,
                                 &serde_json::to_vec(&r).unwrap(),
                             );
-                            if conn_idx >= 2 {
+                            if conn_idx >= 3 {
                                 let ev = HostEvent::OutputChunk {
                                     host_session_id,
                                     host_seq: seq + 1,
@@ -2191,36 +2197,80 @@ mod unix_tests {
         let gui_sid = out.gui_session_id;
         let fresh = out.fresh_entry.unwrap();
 
-        // 1. Trigger unexpected server-side UDS disconnect WITHOUT any client WriteInput / Resize:
-        //    proactive disconnect hook MUST auto-reconnect and reattach UI!
-        let _ = drop_conn1_tx.send(());
+        // 1. [B1] Trigger unexpected server-side UDS disconnect on conn 1, AND have conn 2 drop
+        //    mid-reconnect on AttachUi: proactive worker MUST NOT lose the 2nd disconnect or exit
+        //    on a dead conn, automatically dialing conn 3 and reattaching UI without user input!
+        let _ = drop_conn_tx.send(1);
         assert!(
-            wait_until(Duration::from_secs(4), || {
+            wait_until(Duration::from_secs(5), || {
                 let s = stdout_joined(&evs, &gui_sid);
-                s.contains("SNAP_CONN_2") && s.contains("LIVE_AFTER_RECONN_2")
+                s.contains("SNAP_CONN_3")
+                    && s.contains("LIVE_AFTER_RECONN_3")
+                    && !core.reconnecting_hosts.lock().contains_key(&hid)
             }),
-            "unexpected UDS disconnect must proactively reconnect and reattach UI without user input"
+            "proactive reconnect must survive mid-reconnect 2nd UDS drop and heal on conn 3"
         );
-        assert_eq!(core.reconnect_dial_count.load(SeqCst), 1);
-        assert_eq!(core.reconnect_attach_ui_count.load(SeqCst), 1);
+        assert_eq!(core.reconnect_dial_count.load(SeqCst), 2);
+        assert_eq!(core.reconnect_attach_ui_count.load(SeqCst), 2);
 
-        // 2. Intentional close_client() (explicit_close == true) MUST NOT trigger proactive reconnect,
+        // 2. [B2] Transient attaching_ui == true across the first 25ms probe window (>25ms, <105ms)
+        //    during an unexpected UDS drop on conn 3 MUST NOT cause pty-host-reconn to abort early!
+        let pane_key = PaneId::parse("pane-proact-1").unwrap();
+        core.inner
+            .lock()
+            .panes
+            .get_mut(&pane_key)
+            .unwrap()
+            .attaching_ui = true;
+        let _ = drop_conn_tx.send(3);
+        assert!(
+            wait_until(Duration::from_secs(2), || {
+                core.manager.conn_for_host(&hid).is_none()
+                    && core.reconnecting_hosts.lock().contains_key(&hid)
+            }),
+            "conn 3 must disconnect and arm pty-host-reconn while attaching_ui is true"
+        );
+        std::thread::sleep(Duration::from_millis(45));
+        assert_eq!(
+            core.reconnect_dial_count.load(SeqCst),
+            2,
+            "first 25ms tick must hold off dialing while attaching_ui is true without exiting"
+        );
+        core.inner
+            .lock()
+            .panes
+            .get_mut(&pane_key)
+            .unwrap()
+            .attaching_ui = false;
+        assert!(
+            wait_until(Duration::from_secs(5), || {
+                let s = stdout_joined(&evs, &gui_sid);
+                s.contains("SNAP_CONN_4")
+                    && s.contains("LIVE_AFTER_RECONN_4")
+                    && !core.reconnecting_hosts.lock().contains_key(&hid)
+            }),
+            "transient attaching_ui during first backoff tick must wait and complete reconnect on conn 4"
+        );
+        assert_eq!(core.reconnect_dial_count.load(SeqCst), 3);
+        assert_eq!(core.reconnect_attach_ui_count.load(SeqCst), 3);
+
+        // 3. Intentional close_client() (explicit_close == true) MUST NOT trigger proactive reconnect,
         //    AND resize_hosted_pane MUST drop ui_rpc_lock before reconnecting so it succeeds without deadlock!
         core.manager.conn_for_host(&hid).unwrap().close_client();
         std::thread::sleep(Duration::from_millis(120));
         assert_eq!(
             core.reconnect_dial_count.load(SeqCst),
-            1,
+            3,
             "explicit close_client() must not trigger background reconnect"
         );
         assert_eq!(rt.resize_hosted_pane(&gui_sid, 132, 43), Ok(true));
         assert_eq!(*resize_seen.lock().unwrap(), vec![(132, 43)]);
         let sz = fresh.master.get_size().unwrap();
         assert_eq!((sz.cols, sz.rows), (132, 43));
-        assert_eq!(core.reconnect_dial_count.load(SeqCst), 2);
-        assert_eq!(core.reconnect_attach_ui_count.load(SeqCst), 2);
+        assert_eq!(core.reconnect_dial_count.load(SeqCst), 4);
+        assert_eq!(core.reconnect_attach_ui_count.load(SeqCst), 4);
 
-        // 3. Cleared host MUST fail closed on resize_hosted_pane with Err("pty_host_disconnected").
+        // 4. Cleared host MUST fail closed on resize_hosted_pane with Err("pty_host_disconnected").
         core.manager.conn_for_host(&hid).unwrap().close_client();
         core.inner.lock().cleared_hosts.push_front(hid.clone());
         assert_eq!(

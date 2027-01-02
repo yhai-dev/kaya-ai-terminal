@@ -341,6 +341,10 @@ impl HostConn {
         self.alive.load(SeqCst)
     }
 
+    pub(crate) fn is_explicitly_closed(&self) -> bool {
+        self.explicit_close.load(SeqCst)
+    }
+
     fn kill_pipe(&self, pipe: &RpcPipe) {
         self.alive.store(false, SeqCst);
         let _ = pipe.write_stream.shutdown(Shutdown::Both);

@@ -227,7 +227,7 @@ pub(crate) mod unix_rt {
         pub manager: Arc<PtyHostManager>,
         pub credit_sender: Arc<HostedFlowCreditSender>,
         pub connect_gate: Arc<Mutex<()>>,
-        pub reconnecting_hosts: Mutex<HashSet<HostId>>,
+        pub reconnecting_hosts: Mutex<HashMap<HostId, bool>>,
         pub inner: Mutex<HostedRuntimeInner>,
         teardown_done: AtomicBool,
         #[cfg(test)]
@@ -729,7 +729,7 @@ pub(crate) mod unix_rt {
                     manager,
                     credit_sender,
                     connect_gate: Arc::new(Mutex::new(())),
-                    reconnecting_hosts: Mutex::new(HashSet::new()),
+                    reconnecting_hosts: Mutex::new(HashMap::new()),
                     inner: Mutex::new(HostedRuntimeInner::default()),
                     teardown_done: AtomicBool::new(false),
                     #[cfg(test)]
@@ -756,8 +756,13 @@ pub(crate) mod unix_rt {
                 |weak| {
                     Some(Arc::new(move |hid: HostId| {
                         let Some(core) = weak.upgrade() else { return };
-                        if !core.reconnecting_hosts.lock().insert(hid.clone()) {
-                            return;
+                        {
+                            let mut map = core.reconnecting_hosts.lock();
+                            if let Some(pending) = map.get_mut(&hid) {
+                                *pending = true;
+                                return;
+                            }
+                            map.insert(hid.clone(), false);
                         }
                         drop(core);
                         let (w, h2) = (Weak::clone(&weak), hid.clone());
@@ -773,31 +778,67 @@ pub(crate) mod unix_rt {
                                     }
                                 }
                                 let _g = Guard(Weak::clone(&w), h2.clone());
-                                for (i, ms) in [25u64, 80, 200].into_iter().enumerate() {
-                                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                                let mut logged = false;
+                                for _round in 0..4 {
+                                    let mut healed_conn = None;
+                                    for ms in [25u64, 80, 200] {
+                                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                                        let Some(c) = w.upgrade() else { return };
+                                        let (terminate, all_attaching) = {
+                                            let g = c.inner.lock();
+                                            if g.is_stopping() || g.cleared_hosts.contains(&h2) {
+                                                (true, false)
+                                            } else {
+                                                let mut any_alive = false;
+                                                let mut any_ready = false;
+                                                for p in g.panes.values().filter(|p| {
+                                                    p.host_id == h2 && p.alive.load(SeqCst)
+                                                }) {
+                                                    any_alive = true;
+                                                    if !p.attaching_ui {
+                                                        any_ready = true;
+                                                        break;
+                                                    }
+                                                }
+                                                (!any_alive, any_alive && !any_ready)
+                                            }
+                                        };
+                                        if terminate {
+                                            return;
+                                        }
+                                        if all_attaching {
+                                            continue;
+                                        }
+                                        if let Some(p) = c.reconnecting_hosts.lock().get_mut(&h2) {
+                                            *p = false;
+                                        }
+                                        if !logged {
+                                            logged = true;
+                                            log_pty_host_health(
+                                                "warn",
+                                                "uds_unexpected_disconnect",
+                                                &h2,
+                                                None,
+                                            );
+                                        }
+                                        if let Some(conn) = reconnect_live_host_and_reattach_ui(
+                                            &c, &h2,
+                                        )
+                                        .filter(|conn| {
+                                            conn.is_alive() || conn.is_explicitly_closed()
+                                        }) {
+                                            healed_conn = Some(conn);
+                                            break;
+                                        }
+                                    }
                                     let Some(c) = w.upgrade() else { return };
-                                    let should_dial = {
-                                        let g = c.inner.lock();
-                                        !g.is_stopping()
-                                            && !g.cleared_hosts.contains(&h2)
-                                            && g.panes.values().any(|p| {
-                                                p.host_id == h2
-                                                    && p.alive.load(SeqCst)
-                                                    && !p.attaching_ui
-                                            })
-                                    };
-                                    if !should_dial {
-                                        return;
-                                    }
-                                    if i == 0 {
-                                        log_pty_host_health(
-                                            "warn",
-                                            "uds_unexpected_disconnect",
-                                            &h2,
-                                            None,
-                                        );
-                                    }
-                                    if reconnect_live_host_and_reattach_ui(&c, &h2).is_some() {
+                                    let mut map = c.reconnecting_hosts.lock();
+                                    let pending = map.get(&h2).copied().unwrap_or(false);
+                                    let conn_ok = healed_conn.as_ref().is_some_and(|conn| {
+                                        conn.is_alive() || conn.is_explicitly_closed()
+                                    });
+                                    if !pending && (conn_ok || healed_conn.is_none()) {
+                                        map.remove(&h2);
                                         return;
                                     }
                                 }
