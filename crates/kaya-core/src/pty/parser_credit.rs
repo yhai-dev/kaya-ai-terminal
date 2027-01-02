@@ -104,6 +104,8 @@ impl AckReceipt {
 struct SessionCredit {
     /// 下一个分配的 seq(1 起;永不复位,永不复用)。
     next_seq: u64,
+    /// 当前派发器代次(临时 UI 溢出挂起时递增以失效旧工作线程,同时保留单调 `next_seq` 与 `consumer`)。
+    generation: u64,
     /// 当前 consumer;空串 = 尚未有 consumer reset(JS 首帧到达前)。
     consumer: String,
     /// outstanding:seq -> 原始帧字节数。
@@ -259,10 +261,61 @@ impl ParserCreditLedger {
             .entry(session_id.to_string())
             .or_insert_with(|| SessionCredit {
                 next_seq: 1,
+                generation: 1,
                 consumer: String::new(),
                 outstanding: BTreeMap::new(),
                 outstanding_bytes: 0,
             });
+    }
+
+    /// 开启新的可挂起派发器代次：清空残留未决信用并推进 `generation`，严格保留单调 `next_seq` 与 `consumer`。
+    pub fn begin_dispatcher_generation(&self, session_id: &str) -> u64 {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let (released_bytes, released_frames, gen) = {
+            let s = g
+                .sessions
+                .entry(session_id.to_string())
+                .or_insert_with(|| SessionCredit {
+                    next_seq: 1,
+                    generation: 0,
+                    consumer: String::new(),
+                    outstanding: BTreeMap::new(),
+                    outstanding_bytes: 0,
+                });
+            let rb = s.outstanding_bytes;
+            let rf = s.outstanding.len() as u64;
+            s.outstanding.clear();
+            s.outstanding_bytes = 0;
+            s.generation = s.generation.wrapping_add(1).max(1);
+            (rb, rf, s.generation)
+        };
+        g.global_bytes -= released_bytes;
+        g.global_frames -= released_frames;
+        self.condvar.notify_all();
+        gen
+    }
+
+    /// 临时挂起指定代次的派发器：归还该会话未决信用并推进 `generation` 使旧派发器线程立即失效退出，保留 `next_seq` 与 `consumer`。
+    pub fn suspend_generation(&self, session_id: &str, generation: u64) -> bool {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((rb, rf)) = g
+            .sessions
+            .get_mut(session_id)
+            .filter(|s| s.generation == generation)
+            .map(|s| {
+                let (rb, rf) = (s.outstanding_bytes, s.outstanding.len() as u64);
+                s.outstanding.clear();
+                s.outstanding_bytes = 0;
+                s.generation = s.generation.wrapping_add(1).max(1);
+                (rb, rf)
+            })
+        else {
+            return false;
+        };
+        g.global_bytes -= rb;
+        g.global_frames -= rf;
+        self.condvar.notify_all();
+        true
     }
 
     /// 测试缝:reserve 即将在 condvar 上等待。生产构建为空。
@@ -316,6 +369,25 @@ impl ParserCreditLedger {
     /// emit 前原子预留一帧信用。超预算时在 condvar 上等待(带 close
     /// 检查),被 ack/reset/close/fail 唤醒后重试。返回分配到的 seq。
     pub fn reserve(&self, session_id: &str, raw_bytes: u64) -> ReserveOutcome {
+        self.reserve_inner(session_id, None, raw_bytes)
+    }
+
+    /// 绑定派发器代次的原子预留：代次已被 `suspend_generation` / 新代次推进时立即返回 `Closed`。
+    pub fn reserve_for_generation(
+        &self,
+        session_id: &str,
+        generation: u64,
+        raw_bytes: u64,
+    ) -> ReserveOutcome {
+        self.reserve_inner(session_id, Some(generation), raw_bytes)
+    }
+
+    fn reserve_inner(
+        &self,
+        session_id: &str,
+        expected_gen: Option<u64>,
+        raw_bytes: u64,
+    ) -> ReserveOutcome {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let budgets = g.budgets;
         loop {
@@ -326,6 +398,9 @@ impl ParserCreditLedger {
             };
             match g.sessions.get_mut(session_id) {
                 None => return ReserveOutcome::Closed,
+                Some(s) if expected_gen.is_some_and(|eg| s.generation != eg) => {
+                    return ReserveOutcome::Closed;
+                }
                 Some(s) => {
                     let fits_session = s.outstanding_bytes.saturating_add(raw_bytes)
                         <= budgets.per_session_bytes
@@ -452,6 +527,25 @@ impl ParserCreditLedger {
             g.global_frames -= s.outstanding.len() as u64;
         }
         self.condvar.notify_all();
+    }
+
+    /// 仅当 `session_id` 仍处于 `generation` 代次时才移除会话台账并返回 `true`；
+    /// 若代次已被挂起/替换或会话已不存在，绝不触碰新代次状态并返回 `false`。
+    pub fn close_session_if_generation(&self, session_id: &str, generation: u64) -> bool {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !g
+            .sessions
+            .get(session_id)
+            .is_some_and(|s| s.generation == generation)
+        {
+            return false;
+        }
+        if let Some(s) = g.sessions.remove(session_id) {
+            g.global_bytes -= s.outstanding_bytes();
+            g.global_frames -= s.outstanding.len() as u64;
+        }
+        self.condvar.notify_all();
+        true
     }
 
     /// 测试/诊断用快照(仅计数与字节,零内容)。
@@ -1444,3 +1538,7 @@ mod shape_validation_tests {
         assert_eq!(l.snapshot().global_bytes, 0);
     }
 }
+
+#[cfg(test)]
+#[path = "parser_credit_test.rs"]
+mod suspend_tests;

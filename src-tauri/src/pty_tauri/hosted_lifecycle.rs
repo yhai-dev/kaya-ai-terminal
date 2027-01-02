@@ -301,11 +301,12 @@ pub(crate) fn resize_hosted_pane(
     cols: u16,
     rows: u16,
 ) -> Result<bool, String> {
+    let mut tried_reconnect = false;
     loop {
         let Some((pid, hid, hs, lock)) = peek_gui_lock(core, gui_sid, false) else {
             return Ok(false);
         };
-        let _rpc_guard = lock.lock();
+        let rpc_guard = lock.lock();
         let snap = {
             let g = core.inner.lock();
             if g.is_stopping() {
@@ -328,10 +329,17 @@ pub(crate) fn resize_hosted_pane(
         if !alive.load(SeqCst) {
             return Err("session is not alive".into());
         }
-        let conn = core
-            .manager
-            .conn_for_host(&hid)
-            .ok_or_else(|| "pty_host_disconnected".to_owned())?;
+        let Some(conn) = core.manager.conn_for_host(&hid) else {
+            drop(rpc_guard);
+            if !tried_reconnect {
+                tried_reconnect = true;
+                if super::hosted::unix_rt::reconnect_live_host_and_reattach_ui(core, &hid).is_some()
+                {
+                    continue;
+                }
+            }
+            return Err("pty_host_disconnected".into());
+        };
         let req = Req::Resize {
             host_session_id: hs,
             cols,

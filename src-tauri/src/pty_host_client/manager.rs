@@ -157,6 +157,7 @@ pub(crate) struct PtyHostManager {
     artifact: Option<PtyHostArtifact>,
     client_version: String,
     on_event: HostEventCallback,
+    on_disconnect: Option<HostDisconnectCallback>,
     connect_lock: Mutex<()>,
     inner: Arc<Mutex<ManagerInner>>,
 }
@@ -167,6 +168,16 @@ impl PtyHostManager {
         artifact: Option<PtyHostArtifact>,
         client_version: String,
         on_event: HostEventCallback,
+    ) -> Self {
+        Self::new_with_disconnect(paths, artifact, client_version, on_event, None)
+    }
+
+    pub(crate) fn new_with_disconnect(
+        paths: PtyHostPaths,
+        artifact: Option<PtyHostArtifact>,
+        client_version: String,
+        on_event: HostEventCallback,
+        on_disconnect: Option<HostDisconnectCallback>,
     ) -> Self {
         let inner = Arc::new(Mutex::new(ManagerInner::default()));
         let ev_in = Arc::clone(&inner);
@@ -186,6 +197,7 @@ impl PtyHostManager {
             artifact,
             client_version,
             on_event: wrapped,
+            on_disconnect,
             connect_lock: Mutex::new(()),
             inner,
         }
@@ -194,7 +206,7 @@ impl PtyHostManager {
     fn dial(&self, id: &HostId, p: (u32, Option<u64>, Option<&str>)) -> Res<Conn> {
         let sock = socket_path_for(&self.paths.runtime_dir, id)?;
         let tok = token_file_path(&self.paths.control_dir, id);
-        HostConn::connect(
+        HostConn::connect_with_disconnect(
             &sock,
             &tok,
             id,
@@ -203,6 +215,7 @@ impl PtyHostManager {
             p.2,
             &self.client_version,
             Arc::clone(&self.on_event),
+            self.on_disconnect.clone(),
         )
     }
     pub(crate) fn dial_manifest_host(&self, host_id: &HostId) -> Res<Option<Conn>> {

@@ -101,7 +101,7 @@ pub(crate) mod unix_rt {
         hosted_ui::{HostedUiDispatcher, HostedUiDrainHandle, HostedUiEmitFn},
     };
     use crate::pty_host_client::{
-        conn::{HostEventCallback, DEFAULT_RPC_TIMEOUT},
+        conn::{HostDisconnectCallback, HostEventCallback, DEFAULT_RPC_TIMEOUT},
         manager::{PtyHostManager, PtyHostPaths},
         HostPtyMaster, HostPtyWriter, PtyHostArtifact, WriteDispatchFn, HOST_WRITE_CHUNK_BYTES,
     };
@@ -227,6 +227,7 @@ pub(crate) mod unix_rt {
         pub manager: Arc<PtyHostManager>,
         pub credit_sender: Arc<HostedFlowCreditSender>,
         pub connect_gate: Arc<Mutex<()>>,
+        pub reconnecting_hosts: Mutex<HashMap<HostId, bool>>,
         pub inner: Mutex<HostedRuntimeInner>,
         teardown_done: AtomicBool,
         #[cfg(test)]
@@ -235,6 +236,29 @@ pub(crate) mod unix_rt {
         pub reconnect_dial_count: std::sync::atomic::AtomicUsize,
         #[cfg(test)]
         pub reconnect_attach_ui_count: std::sync::atomic::AtomicUsize,
+    }
+
+    pub(crate) fn log_pty_host_health(
+        level: &'static str,
+        event: &'static str,
+        host_id: &HostId,
+        pane_id: Option<&PaneId>,
+    ) {
+        let pane_pfx = pane_id.map(|p| {
+            let s = p.as_str();
+            s[..s.char_indices().nth(8).map_or(s.len(), |(i, _)| i)].to_owned()
+        });
+        let payload = serde_json::json!({
+            "event": event,
+            "host": host_id.as_str(),
+            "pane_prefix": pane_pfx,
+        });
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tauri::async_runtime::spawn(async move {
+                let _ =
+                    kaya_core::app_log::io::append_line("pty-host-health", level, payload).await;
+            });
+        }));
     }
 
     pub(crate) fn retire_credit_token(
@@ -522,7 +546,7 @@ pub(crate) mod unix_rt {
         }
     }
 
-    fn reconnect_live_host_and_reattach_ui(
+    pub(crate) fn reconnect_live_host_and_reattach_ui(
         core: &Arc<HostedRuntimeCore>,
         hid: &HostId,
     ) -> Option<Arc<crate::pty_host_client::conn::HostConn>> {
@@ -583,6 +607,7 @@ pub(crate) mod unix_rt {
         if newly_connected {
             #[cfg(test)]
             core.reconnect_dial_count.fetch_add(1, SeqCst);
+            log_pty_host_health("info", "uds_reconnected", hid, None);
             for (pid, hs) in missing_panes {
                 core.manager.unregister_pane_if_match(&pid, hid, &hs);
                 super::super::hosted_events::on_session_exited(core, hid.clone(), hs, pid);
@@ -680,12 +705,23 @@ pub(crate) mod unix_rt {
             client_version: String,
             build_router: impl FnOnce(Weak<HostedRuntimeCore>) -> HostEventCallback,
         ) -> Self {
+            Self::new_with_callbacks(paths, artifact, client_version, build_router, |_| None)
+        }
+
+        fn new_with_callbacks(
+            paths: PtyHostPaths,
+            artifact: Option<PtyHostArtifact>,
+            client_version: String,
+            build_router: impl FnOnce(Weak<HostedRuntimeCore>) -> HostEventCallback,
+            build_disconnect: impl FnOnce(Weak<HostedRuntimeCore>) -> Option<HostDisconnectCallback>,
+        ) -> Self {
             let core = Arc::new_cyclic(|weak: &Weak<HostedRuntimeCore>| {
-                let manager = Arc::new(PtyHostManager::new(
+                let manager = Arc::new(PtyHostManager::new_with_disconnect(
                     paths.clone(),
                     artifact,
                     client_version,
                     build_router(Weak::clone(weak)),
+                    build_disconnect(Weak::clone(weak)),
                 ));
                 let credit_sender = Arc::new(HostedFlowCreditSender::new(&manager));
                 HostedRuntimeCore {
@@ -693,6 +729,7 @@ pub(crate) mod unix_rt {
                     manager,
                     credit_sender,
                     connect_gate: Arc::new(Mutex::new(())),
+                    reconnecting_hosts: Mutex::new(HashMap::new()),
                     inner: Mutex::new(HostedRuntimeInner::default()),
                     teardown_done: AtomicBool::new(false),
                     #[cfg(test)]
@@ -705,16 +742,114 @@ pub(crate) mod unix_rt {
             });
             Self { core: Some(core) }
         }
+
         pub(crate) fn new_enabled(
             paths: PtyHostPaths,
             artifact: Option<PtyHostArtifact>,
             ver: String,
         ) -> Self {
-            Self::new_with_event_router(
+            Self::new_with_callbacks(
                 paths,
                 artifact,
                 ver,
                 super::super::hosted_events::build_event_router,
+                |weak| {
+                    Some(Arc::new(move |hid: HostId| {
+                        let Some(core) = weak.upgrade() else { return };
+                        {
+                            let mut map = core.reconnecting_hosts.lock();
+                            if let Some(pending) = map.get_mut(&hid) {
+                                *pending = true;
+                                return;
+                            }
+                            map.insert(hid.clone(), false);
+                        }
+                        drop(core);
+                        let (w, h2) = (Weak::clone(&weak), hid.clone());
+                        let spawned = std::thread::Builder::new()
+                            .name("pty-host-reconn".into())
+                            .spawn(move || {
+                                struct Guard(Weak<HostedRuntimeCore>, HostId);
+                                impl Drop for Guard {
+                                    fn drop(&mut self) {
+                                        if let Some(c) = self.0.upgrade() {
+                                            c.reconnecting_hosts.lock().remove(&self.1);
+                                        }
+                                    }
+                                }
+                                let _g = Guard(Weak::clone(&w), h2.clone());
+                                let mut logged = false;
+                                for _round in 0..4 {
+                                    let mut healed_conn = None;
+                                    for ms in [25u64, 80, 200] {
+                                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                                        let Some(c) = w.upgrade() else { return };
+                                        let (terminate, all_attaching) = {
+                                            let g = c.inner.lock();
+                                            if g.is_stopping() || g.cleared_hosts.contains(&h2) {
+                                                (true, false)
+                                            } else {
+                                                let mut any_alive = false;
+                                                let mut any_ready = false;
+                                                for p in g.panes.values().filter(|p| {
+                                                    p.host_id == h2 && p.alive.load(SeqCst)
+                                                }) {
+                                                    any_alive = true;
+                                                    if !p.attaching_ui {
+                                                        any_ready = true;
+                                                        break;
+                                                    }
+                                                }
+                                                (!any_alive, any_alive && !any_ready)
+                                            }
+                                        };
+                                        if terminate {
+                                            return;
+                                        }
+                                        if all_attaching {
+                                            continue;
+                                        }
+                                        if let Some(p) = c.reconnecting_hosts.lock().get_mut(&h2) {
+                                            *p = false;
+                                        }
+                                        if !logged {
+                                            logged = true;
+                                            log_pty_host_health(
+                                                "warn",
+                                                "uds_unexpected_disconnect",
+                                                &h2,
+                                                None,
+                                            );
+                                        }
+                                        if let Some(conn) = reconnect_live_host_and_reattach_ui(
+                                            &c, &h2,
+                                        )
+                                        .filter(|conn| {
+                                            conn.is_alive() || conn.is_explicitly_closed()
+                                        }) {
+                                            healed_conn = Some(conn);
+                                            break;
+                                        }
+                                    }
+                                    let Some(c) = w.upgrade() else { return };
+                                    let mut map = c.reconnecting_hosts.lock();
+                                    let pending = map.get(&h2).copied().unwrap_or(false);
+                                    let conn_ok = healed_conn.as_ref().is_some_and(|conn| {
+                                        conn.is_alive() || conn.is_explicitly_closed()
+                                    });
+                                    if !pending && (conn_ok || healed_conn.is_none()) {
+                                        map.remove(&h2);
+                                        return;
+                                    }
+                                }
+                            });
+                        if spawned.is_err() {
+                            if let Some(c) = weak.upgrade() {
+                                c.reconnecting_hosts.lock().remove(&hid);
+                            }
+                        }
+                    }))
+                },
             )
         }
         pub(crate) fn is_enabled(&self) -> bool {

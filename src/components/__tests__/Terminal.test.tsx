@@ -3811,6 +3811,36 @@ describe("Terminal — IME input overlay (structural keys during active composit
     expect(getWriteData()).toEqual(["\x7f"]);
   });
 
+  it("composition active 时全屏切桌面触发 window blur 或 document.hidden → IME 状态机复位至 idle", async () => {
+    const { getByTestId } = renderTerminal();
+    await waitFor(() => expect(getByTestId("terminal-overlay")).toBeTruthy());
+    const overlay = getByTestId("terminal-overlay") as HTMLTextAreaElement;
+    invokeMock.mockClear();
+
+    // 场景 1: macOS 全屏 Space 切换仅触发 window blur (activeElement 仍为 overlay,无 overlay blur)
+    dispatchComposition(overlay, "compositionstart", "");
+    dispatchComposition(overlay, "compositionupdate", "ni");
+    window.dispatchEvent(new Event("blur"));
+    dispatchKey(overlay, { key: "Backspace", isComposing: false });
+    expect(getWriteData()).toEqual(["\x7f"]);
+
+    // 场景 2: 窗口隐藏触发 visibilitychange (document.hidden === true)
+    invokeMock.mockClear();
+    dispatchKey(overlay, { key: "n", isComposing: false });
+    overlay.dispatchEvent(Object.assign(new Event("compositionstart", { bubbles: true }), { data: "" }));
+    dispatchComposition(overlay, "compositionupdate", "ni");
+    const hiddenDesc = Object.getOwnPropertyDescriptor(document, "hidden");
+    try {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    } finally {
+      if (hiddenDesc) Object.defineProperty(document, "hidden", hiddenDesc);
+      else Reflect.deleteProperty(document, "hidden");
+    }
+    dispatchKey(overlay, { key: "Enter", isComposing: false });
+    expect(getWriteData()).toEqual(["\r"]);
+  });
+
   // 标准中文 2 次 Enter 流程:1st commit + 2nd execute
   // 这是 macOS WKWebView 简拼 IME 的标准行为(iTerm2/Alacritty/
   // VSCode terminal 都是这样)。1st Enter 消费来 commit 候选,2nd Enter

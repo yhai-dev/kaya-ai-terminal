@@ -3523,13 +3523,20 @@ export const Terminal = memo(function Terminal({
     };
     overlay.addEventListener("keyup", handleKeyUp, { capture: true });
     window.addEventListener("keyup", handleKeyUp, { capture: true });
-    // 切窗 / 切标签 / 原生面板 / 鼠标点击 / 右键菜单 / 粘贴均立即停合成
+    // 切窗 / 切标签 / 原生面板 / 鼠标点击 / 右键菜单 / 粘贴均立即停合成;
+    // macOS 全屏 Space 切换或窗口隐藏时 activeElement 仍停在 overlay(不发 overlay blur),
+    // 若当时处于 IME composing / justCommitted,必须在 window blur / pagehide / hidden 时同步复位 IME 状态机。
+    const resetImeOnFocusLoss = () => {
+      keyRepeat.stopAll();
+      resetStuckCounter();
+      imStateRef.current = decide(imStateRef.current, { type: "blur" }).nextState;
+    };
     const handleStopRepeat = () => keyRepeat.stopAll();
     const handleVisibilityChange = () => {
-      if (document.hidden) keyRepeat.stopAll();
+      if (document.hidden) resetImeOnFocusLoss();
     };
-    window.addEventListener("blur", handleStopRepeat);
-    window.addEventListener("pagehide", handleStopRepeat);
+    window.addEventListener("blur", resetImeOnFocusLoss);
+    window.addEventListener("pagehide", resetImeOnFocusLoss);
     window.addEventListener("mousedown", handleStopRepeat, { capture: true });
     window.addEventListener("contextmenu", handleStopRepeat, { capture: true });
     document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -3546,16 +3553,13 @@ export const Terminal = memo(function Terminal({
     // 我们依赖事件链,只在用户主动失焦时强制 reset。
     const handleOverlayBlur = () => {
       const oldState = imStateRef.current;
-      imStateRef.current = decide(oldState, { type: "blur" }).nextState;
+      resetImeOnFocusLoss();
       if (oldState.kind !== "idle") {
         DBG("overlay blur: IME 状态机强制 reset", {
           from: oldState.kind,
           to: imStateRef.current.kind,
         });
       }
-      // 失焦时 keyup 可能不发(切窗 / 焦点被抢)→ 停掉合成 repeat,
-      // 避免在后台持续写 PTY(caf94ef 的 runaway 教训)
-      keyRepeat.stopAll();
     };
     overlay.addEventListener("blur", handleOverlayBlur);
 
@@ -3625,8 +3629,8 @@ export const Terminal = memo(function Terminal({
       overlay.removeEventListener("compositionend", handleCompositionEnd);
       overlay.removeEventListener("keyup", handleKeyUp, { capture: true });
       window.removeEventListener("keyup", handleKeyUp, { capture: true });
-      window.removeEventListener("blur", handleStopRepeat);
-      window.removeEventListener("pagehide", handleStopRepeat);
+      window.removeEventListener("blur", resetImeOnFocusLoss);
+      window.removeEventListener("pagehide", resetImeOnFocusLoss);
       window.removeEventListener("mousedown", handleStopRepeat, { capture: true });
       window.removeEventListener("contextmenu", handleStopRepeat, { capture: true });
       document.removeEventListener("visibilitychange", handleVisibilityChange);
