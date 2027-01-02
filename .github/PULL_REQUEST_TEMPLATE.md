@@ -20,6 +20,3 @@
 - [ ] 若为 `bugfix`：已包含稳定复现原缺陷的回归测试（撤销修复代码该测试必败）
 - [ ] 若为 `refactor-pure`：外部可观测行为 100% 等价，且未修改、重命名或删除既有测试文件
 - [ ] 若为 `contract-spine`（或触碰共享 Schema / Migration / Proto / OpenAPI / Tauri IPC 权限）：已通过 `contract-r1` 六维契约深审、补齐序列化往返与缺省兼容黄金单测，并挂载 `contract-spine` 标签走 `posture:stack-ready` 交人类拍板
-
-## License & Contribution Agreement
-- [ ] I have read [CONTRIBUTING.md](../CONTRIBUTING.md) and agree to contribute this change under its Contributor License Agreement and the repository's [Elastic License 2.0 (ELv2)](../LICENSE).

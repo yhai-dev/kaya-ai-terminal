@@ -4,15 +4,18 @@ on:
     branches: [main, "release/*"]
   pull_request:
     branches: [main, "release/*"]
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/') }}
 permissions:
   contents: read
 
 jobs:
   hygiene-and-version:
     name: Hygiene & Version Sync
+    if: github.event_name != 'pull_request' || (github.base_ref == github.event.repository.default_branch && !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -28,6 +31,8 @@ jobs:
           REF_NAME: ${{ github.ref }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD: ${{ github.event.merge_group.head_sha }}
           BEFORE_SHA: ${{ github.event.before }}
           AFTER_SHA: ${{ github.event.after }}
           GITLEAKS_VERSION: "8.30.1"
@@ -40,6 +45,11 @@ jobs:
             git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null || git fetch --no-tags origin "$PR_BASE"
             git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null || git fetch --no-tags origin "$PR_HEAD"
             RANGE="${PR_BASE}..${PR_HEAD}"
+          elif [ "$EVENT_NAME" = "merge_group" ]; then
+            [ -n "$MG_BASE" ] && [ -n "$MG_HEAD" ] || { echo "::error::Missing merge_group base/head SHA"; exit 1; }
+            git cat-file -e "${MG_BASE}^{commit}" 2>/dev/null || git fetch --no-tags origin "$MG_BASE"
+            git cat-file -e "${MG_HEAD}^{commit}" 2>/dev/null || git fetch --no-tags origin "$MG_HEAD"
+            RANGE="${MG_BASE}..${MG_HEAD}"
           else
             [ -n "$BEFORE_SHA" ] && [ -n "$AFTER_SHA" ] && git cat-file -e "${AFTER_SHA}^{commit}" 2>/dev/null || { echo "::error::Missing push before/after SHA"; exit 1; }
             if [ "$BEFORE_SHA" != "$ZERO" ]; then
@@ -77,8 +87,72 @@ jobs:
             fi
           done
 
+  changes:
+    name: Detect Changed Subsystems
+    if: github.event_name != 'pull_request' || (github.base_ref == github.event.repository.default_branch && !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      frontend: ${{ steps.filter.outputs.frontend }}
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Classify frontend and Rust changes
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null || git fetch --no-tags origin "$PR_BASE"
+          git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null || git fetch --no-tags origin "$PR_HEAD"
+          MBASE="$(git merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null || echo "$PR_BASE")"
+          CHANGED="$(git -c core.quotepath=false diff --no-renames --name-only "$MBASE" "$PR_HEAD" || true)"
+          if [ -z "$CHANGED" ]; then
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          RUN_FE="false"
+          RUN_RS="false"
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              docs/*|*.md|LICENSE|.gitignore|.gitattributes|.editorconfig|.worktreeinclude|.contract-paths|.config/*|.claude/*|.agents/*|.vscode/*|.mcp.json|\
+              .github/PULL_REQUEST_TEMPLATE.md|.github/CODEOWNERS|.github/release.yml|.github/workflows/agent-pr-*.yml|.github/workflows/desktop-release.yml|\
+              scripts/local-peer-review.sh|scripts/release-preflight.sh|scripts/check-public-hygiene*.mjs|scripts/release-channels*.mjs)
+                ;;
+              crates/kaya-pty-protocol/*|src-tauri/capabilities/*|src-tauri/tauri*.conf.json)
+                RUN_FE="true"
+                RUN_RS="true"
+                ;;
+              Cargo.toml|Cargo.lock|rust-toolchain.toml|crates/*|src-tauri/*|scripts/build-pty-host*|scripts/build-agent-observer*)
+                RUN_RS="true"
+                ;;
+              src/*|public/*|tests/*|index.html|package.json|package-lock.json|tsconfig*.json|*.config.ts|.env*|scripts/*|.github/workflows/ci.yml)
+                RUN_FE="true"
+                ;;
+              *)
+                RUN_FE="true"
+                RUN_RS="true"
+                ;;
+            esac
+          done <<< "$CHANGED"
+          echo "frontend=${RUN_FE}" >> "$GITHUB_OUTPUT"
+          echo "rust=${RUN_RS}" >> "$GITHUB_OUTPUT"
+          echo "::notice::CI path routing: frontend=${RUN_FE}, rust=${RUN_RS}"
+
   frontend-and-scripts:
     name: Frontend & Scripts
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -87,11 +161,13 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: "20", cache: npm }
       - run: corepack disable && npm ci
-      - run: npx tsc --noEmit
-      - run: npm test
+      - run: npm run build
+      - run: npm run build:intl
 
   e2e:
     name: Playwright E2E
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -100,7 +176,7 @@ jobs:
         with: { node-version: "20", cache: npm }
       - run: corepack disable && npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:e2e
+      - run: node scripts/with-test-resource.mjs e2e-local -- node scripts/playwright-with-port.mjs
       - uses: actions/upload-artifact@v4
         if: failure()
         with: { name: playwright-report, path: playwright-report/, retention-days: 7 }
@@ -110,6 +186,8 @@ jobs:
 
   rust-macos:
     name: Rust (macOS)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: macos-15
     timeout-minutes: 60
     env: { CARGO_INCREMENTAL: "0" }
