@@ -631,21 +631,29 @@ pub(crate) mod unix_rt {
             }
         }
         let _pg = PassiveGuard(core, pid, passive);
-        let hid = {
-            let g = core.inner.lock();
-            let Some(p) = (!g.is_stopping()).then(|| g.panes.get(pid)).flatten() else {
-                return;
+        let hid = loop {
+            let (hid, rem) = {
+                let g = core.inner.lock();
+                let Some(p) = (!g.is_stopping()).then(|| g.panes.get(pid)).flatten() else {
+                    return;
+                };
+                let Some(s) = g.suspended_matching(p) else {
+                    return;
+                };
+                if !p.alive.load(SeqCst) || p.ui.is_some() {
+                    return;
+                }
+                let rem = if passive {
+                    PASSIVE_HEAL_COOLDOWN.saturating_sub(s.suspended_at.elapsed())
+                } else {
+                    std::time::Duration::ZERO
+                };
+                (p.host_id.clone(), rem)
             };
-            let Some(s) = g.suspended_matching(p) else {
-                return;
-            };
-            if !p.alive.load(SeqCst)
-                || p.ui.is_some()
-                || (passive && s.suspended_at.elapsed() < PASSIVE_HEAL_COOLDOWN)
-            {
-                return;
+            if rem.is_zero() {
+                break hid;
             }
-            p.host_id.clone()
+            std::thread::sleep(rem);
         };
         if let Some(conn) = core
             .manager
@@ -1229,9 +1237,7 @@ pub(crate) mod unix_rt {
                     .panes
                     .get(&pid)
                     .is_some_and(|p| p.alive.load(SeqCst) && p.ui.is_none() && !p.attaching_ui);
-                let Some(s) = g.suspended_ui.get_mut(&pid).filter(|s| {
-                    ok && !s.healing && s.suspended_at.elapsed() >= PASSIVE_HEAL_COOLDOWN
-                }) else {
+                let Some(s) = g.suspended_ui.get_mut(&pid).filter(|s| ok && !s.healing) else {
                     return;
                 };
                 s.healing = true;
@@ -1256,7 +1262,7 @@ pub(crate) mod unix_rt {
             let Some(core) = self.core.as_ref() else {
                 return;
             };
-            let (hosts, pids) = {
+            let (mut hosts, pids) = {
                 let g = core.inner.lock();
                 if g.is_stopping() {
                     return;
@@ -1264,15 +1270,12 @@ pub(crate) mod unix_rt {
                 let hs: HashSet<_> = g
                     .panes
                     .values()
-                    .filter(|p| {
-                        p.alive.load(SeqCst)
-                            && !g.cleared_hosts.contains(&p.host_id)
-                            && core.manager.conn_for_host(&p.host_id).is_none()
-                    })
+                    .filter(|p| p.alive.load(SeqCst) && !g.cleared_hosts.contains(&p.host_id))
                     .map(|p| p.host_id.clone())
                     .collect();
                 (hs, g.suspended_ui.keys().cloned().collect::<Vec<_>>())
             };
+            hosts.retain(|hid| !core.manager.has_live_conn(hid));
             if hosts.is_empty() && pids.is_empty() {
                 return;
             }

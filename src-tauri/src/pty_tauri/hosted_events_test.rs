@@ -1641,22 +1641,23 @@ mod unix_tests {
         );
         assert!(!events.lock().unwrap().iter().any(|e| e.kind == "eof"));
 
+        // [B2] Trailing-edge debounce: call notify_gui_consumer_ready ONCE within the 250ms
+        // cooldown window -> must hold off at 40ms (anti-thrash) AND automatically heal after
+        // the cooldown expires WITHOUT requiring a 2nd notify_gui_consumer_ready call!
+        events.lock().unwrap().clear();
         rt.notify_gui_consumer_ready(&gui_sid);
         std::thread::sleep(Duration::from_millis(40));
         assert!(
             core.inner.lock().suspended_ui.contains_key(&pane_id),
             "passive notify_gui_consumer_ready within 250ms cooldown must hold off thrashing"
         );
-        events.lock().unwrap().clear();
-        std::thread::sleep(Duration::from_millis(230));
-        rt.notify_gui_consumer_ready(&gui_sid);
         assert!(
             wait_until(Duration::from_secs(3), || {
                 let g = core.inner.lock();
                 !g.suspended_ui.contains_key(&pane_id)
                     && g.panes.get(&pane_id).unwrap().ui.is_some()
             }),
-            "notify_gui_consumer_ready after cooldown must auto-heal suspended UI"
+            "single notify_gui_consumer_ready during cooldown must trailing-edge heal after 250ms"
         );
         assert!(wait_until(Duration::from_secs(3), || {
             events
@@ -1761,8 +1762,9 @@ mod unix_tests {
         rt.heal_on_window_focus();
         assert!(
             wait_until(Duration::from_secs(3), || {
+                let conn_up = core.manager.conn_for_host(&host_id).is_some();
                 let g = core.inner.lock();
-                core.manager.conn_for_host(&host_id).is_some()
+                conn_up
                     && !g.suspended_ui.contains_key(&pane_id)
                     && g.panes.get(&pane_id).unwrap().ui.is_some()
             }),
@@ -1846,5 +1848,263 @@ mod unix_tests {
         mgr_shutdown.connect_existing_and_ensure_primary().unwrap();
         let _ = mgr_shutdown.shutdown_all(1500);
         host.join();
+    }
+
+    #[test]
+    fn heal_on_window_focus_does_not_deadlock_when_dead_conn_event_worker_contends_for_inner_lock()
+    {
+        use crate::pty_tauri::hosted::{HostedCreateOutcome, HostedCreateParams};
+        use crate::pty_tauri::hosted_snapshot::LiveAttachSnapshotStore;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = PtyHostPaths {
+            control_dir: tmp.path().join("ctrl-focdl"),
+            runtime_dir: tmp.path().join("rt-focdl"),
+            terminal_dir: tmp.path().join("term-focdl"),
+        };
+        ensure_dir_0700(&paths.control_dir).unwrap();
+        ensure_dir_0700(&paths.runtime_dir).unwrap();
+        ensure_dir_0700(&paths.terminal_dir).unwrap();
+        let sha = "4".repeat(64);
+        let hid = HostId::parse("h-focdl").unwrap();
+        let tok = token_file_path(&paths.control_dir, &hid);
+        std::fs::write(&tok, "c".repeat(64)).unwrap();
+        std::fs::set_permissions(&tok, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let sock = socket_path_for(&paths.runtime_dir, &hid).unwrap();
+        let lis = UnixListener::bind(&sock).unwrap();
+        lis.set_nonblocking(true).unwrap();
+        let pid = std::process::id();
+        let started_at = kaya_pty_host::vt_state::process_started_at(pid as i32).max(1);
+        {
+            let _lk = ClientRegLock::acquire(&paths.control_dir).unwrap();
+            write_manifest_atomic(
+                &paths.control_dir,
+                &RegistryManifest {
+                    schema_version: 1,
+                    hosts: vec![HostRecord {
+                        host_id: hid.clone(),
+                        protocol_version: PTY_HOST_PROTOCOL_VERSION,
+                        binary_version: "1.2.0".into(),
+                        binary_sha256: sha.clone(),
+                        pid,
+                        started_at,
+                        socket_path: sock.to_string_lossy().into_owned(),
+                        token_file: tok.to_string_lossy().into_owned(),
+                        role: HostRole::Primary,
+                    }],
+                },
+            )
+            .unwrap();
+        }
+
+        let (drop_tx, drop_rx) = std::sync::mpsc::channel::<()>();
+        let stop_srv = Arc::new(AtomicBool::new(false));
+        let (st_s, hid_s, sha_s) = (Arc::clone(&stop_srv), hid.clone(), sha.clone());
+        let srv = std::thread::spawn(move || {
+            let mut conn_idx = 0usize;
+            let mut active_hs: Option<HostSessionId> = None;
+            let dl = Instant::now() + Duration::from_secs(15);
+            while !st_s.load(SeqCst) && Instant::now() < dl {
+                let Ok((stream, _)) = lis.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                conn_idx += 1;
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(20)));
+                while !st_s.load(SeqCst) {
+                    if conn_idx == 1 && drop_rx.try_recv().is_ok() {
+                        let ev = HostEvent::OutputChunk {
+                            host_session_id: active_hs.clone().unwrap(),
+                            host_seq: 1,
+                            data: b"INFLIGHT_BEFORE_EOF\r\n".to_vec(),
+                            offset: ScrollbackOffset::default(),
+                        };
+                        let _ = send_frame(
+                            &stream,
+                            FrameKind::HostEvent,
+                            &serde_json::to_vec(&ev).unwrap(),
+                        );
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        break;
+                    }
+                    let frame = match recv_frame_with_fd(&stream) {
+                        Ok(Some(f)) => f,
+                        Err(kaya_pty_protocol::HostErrorCode::Timeout) => continue,
+                        _ => break,
+                    };
+                    let Ok(req) = serde_json::from_slice::<ControlRequest>(&frame.payload) else {
+                        break;
+                    };
+                    match req {
+                        ControlRequest::Hello { .. } => {
+                            let sessions = active_hs
+                                .iter()
+                                .map(|hs| kaya_pty_protocol::SessionSummary {
+                                    pane_id: PaneId::parse("pane-focdl").unwrap(),
+                                    host_session_id: hs.clone(),
+                                    shell_pid: Some(8888),
+                                    alive: true,
+                                    cols: 80,
+                                    rows: 24,
+                                    has_alt_screen: false,
+                                })
+                                .collect();
+                            let r = ControlResponse::HelloAck {
+                                protocol_version: PTY_HOST_PROTOCOL_VERSION,
+                                host_id: hid_s.clone(),
+                                binary_version: "1.2.0".into(),
+                                binary_sha256: sha_s.clone(),
+                                role: HostRole::Primary,
+                                sessions,
+                            };
+                            if send_frame(
+                                &stream,
+                                FrameKind::ControlResp,
+                                &serde_json::to_vec(&r).unwrap(),
+                            )
+                            .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        ControlRequest::CreateSession {
+                            host_session_id, ..
+                        } => {
+                            let hs = host_session_id.unwrap();
+                            active_hs = Some(hs.clone());
+                            let r = ControlResponse::CreateSessionAck {
+                                host_session_id: hs,
+                                shell_pid: Some(8888),
+                                offset: ScrollbackOffset::default(),
+                            };
+                            let _ = send_frame(
+                                &stream,
+                                FrameKind::ControlResp,
+                                &serde_json::to_vec(&r).unwrap(),
+                            );
+                        }
+                        ControlRequest::AttachUi {
+                            host_session_id, ..
+                        } => {
+                            let r = ControlResponse::AttachUiAck {
+                                host_session_id,
+                                snapshot_seq: (conn_idx as u64) * 10,
+                                primary_scrollback_tail: vec![],
+                                vt_state_snapshot: format!("FOC_SNAP_{conn_idx}").into_bytes(),
+                                agy_status: None,
+                            };
+                            let _ = send_frame(
+                                &stream,
+                                FrameKind::ControlResp,
+                                &serde_json::to_vec(&r).unwrap(),
+                            );
+                        }
+                        ControlRequest::DetachClient => {
+                            let _ = send_frame(
+                                &stream,
+                                FrameKind::ControlResp,
+                                &serde_json::to_vec(&ControlResponse::Ok).unwrap(),
+                            );
+                            break;
+                        }
+                        _ => {
+                            let _ = send_frame(
+                                &stream,
+                                FrameKind::ControlResp,
+                                &serde_json::to_vec(&ControlResponse::Ok).unwrap(),
+                            );
+                        }
+                    }
+                }
+            }
+        });
+
+        // Pause pty-host-cli-ev inside on_event UNTIL heal_on_window_focus() returns on main thread,
+        // and THEN acquire core.inner.lock() via handle_host_event. If heal_on_window_focus() pruned
+        // the dead Arc<HostConn> (triggering HostConn::drop -> join_workers) or held core.inner across
+        // conn_for_host, heal_on_window_focus() would deadlock right here!
+        let barrier = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let b_ev = Arc::clone(&barrier);
+        let rt = HostedRuntime::new_with_event_router(
+            paths,
+            Some(PtyHostArtifact {
+                source_path: PathBuf::from("/unused"),
+                sha256: sha,
+                version: "1.2.0".into(),
+            }),
+            "1.2.0".into(),
+            move |weak| {
+                Arc::new(move |h, ev| {
+                    if matches!(ev, HostEvent::OutputChunk { host_seq: 1, .. }) {
+                        let mut st = b_ev.0.lock().unwrap();
+                        st.0 = true;
+                        b_ev.1.notify_all();
+                        let dl = Instant::now() + Duration::from_secs(5);
+                        while !st.1 {
+                            let rem = dl.saturating_duration_since(Instant::now());
+                            if rem.is_zero() {
+                                break;
+                            }
+                            st = b_ev.1.wait_timeout(st, rem).unwrap().0;
+                        }
+                    }
+                    handle_host_event(&weak, h, ev);
+                })
+            },
+        );
+        let core = Arc::clone(rt.core.as_ref().unwrap());
+        let ledger = Arc::new(ParserCreditLedger::production());
+        let snaps = LiveAttachSnapshotStore::new();
+        let events: Arc<Mutex<Vec<HostedUiEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let ev_cb = Arc::clone(&events);
+        let out = match rt.try_create_or_attach_hosted(
+            HostedCreateParams {
+                pane_id: "pane-focdl".into(),
+                shell: "/bin/sh".into(),
+                args: vec![],
+                cwd: None,
+                env: vec![],
+                zdotdir_path: None,
+                cols: 80,
+                rows: 24,
+                scrollback_enabled: false,
+            },
+            ledger,
+            Arc::new(move |ev| {
+                ev_cb.lock().unwrap().push(ev);
+                Ok(())
+            }),
+            &snaps,
+        ) {
+            HostedCreateOutcome::Attached(o) => o,
+            _ => panic!("create failed"),
+        };
+        let fresh = out.fresh_entry.unwrap();
+
+        // Trigger server event + immediate UDS shutdown; wait until event worker enters callback
+        // AND reader observes EOF (!has_live_conn) while PtyHostManager holds sole Arc<HostConn>.
+        let _ = drop_tx.send(());
+        assert!(wait_until(Duration::from_secs(3), || {
+            barrier.0.lock().unwrap().0 && !core.manager.has_live_conn(&hid)
+        }));
+
+        // Main UI thread calls heal_on_window_focus() -> MUST return immediately without deadlocking!
+        rt.heal_on_window_focus();
+        {
+            let mut st = barrier.0.lock().unwrap();
+            st.1 = true;
+            barrier.1.notify_all();
+        }
+        assert!(
+            wait_until(Duration::from_secs(5), || {
+                core.manager.has_live_conn(&hid) && core.reconnect_dial_count.load(SeqCst) >= 1
+            }),
+            "heal_on_window_focus must reconnect live host cleanly after dead conn worker drains"
+        );
+
+        drop((fresh, core, rt));
+        stop_srv.store(true, SeqCst);
+        let _ = srv.join();
     }
 }

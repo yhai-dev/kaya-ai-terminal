@@ -387,6 +387,13 @@ impl PtyHostManager {
     pub(crate) fn conn_for_host(&self, host_id: &HostId) -> Option<Conn> {
         self.with_pruned(|g| g.host(host_id))
     }
+    pub(crate) fn has_live_conn(&self, host_id: &HostId) -> bool {
+        let g = self.inner.lock();
+        g.primary
+            .iter()
+            .chain(&g.draining)
+            .any(|c| c.host_id == *host_id && c.is_alive())
+    }
 
     /// 单宿主断连自愈：仅在目标 `host_id` 仍在 `registry.json` 且进程存活时重连。
     /// 在 `connect_lock` 内复检 `conn_for_host`，已恢复则返回 `Some((existing, false))` 避免重复拨号；
